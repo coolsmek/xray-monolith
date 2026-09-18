@@ -106,6 +106,24 @@ public:
     void Initialize(VkDevice device, VkPipelineCache cache = VK_NULL_HANDLE);
     void Destroy();
 
+    // Increment 8.2: disk persistence.
+    // BuildCacheFileName(): deterministic filename from device identity — same
+    // GPU/driver always resolves to the same file; a different GPU/driver never
+    // collides with (or accidentally loads) another's blob.
+    static void BuildCacheFileName(const VkPhysicalDeviceProperties& devProps, char* outName, size_t outSize);
+
+    // ValidateHeader(): returns true only if the blob's embedded
+    // VkPipelineCacheHeaderVersionOne exactly matches the current device.
+    // Per spec, an invalid/foreign blob must never be passed to
+    // vkCreatePipelineCache — the driver's behavior on mismatch is undefined
+    // for some implementations, not just "ignored".
+    static bool ValidateHeader(const void* data, size_t size, const VkPhysicalDeviceProperties& devProps);
+
+    // GetCacheData(): sizes then fetches the current cache blob via
+    // vkGetPipelineCacheData. Returns false if the manager has no valid
+    // device/cache (e.g. never Initialize()'d).
+    bool GetCacheData(std::vector<uint8_t>& outBlob) const;
+
     void SetRenderPass(VkRenderPass) {} // no-op — dynamic rendering requires no VkRenderPass
 
     // Must be called once per command-buffer begin (before any BindCurrentState),

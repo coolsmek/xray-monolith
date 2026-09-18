@@ -4,7 +4,17 @@
 #include <vulkan/vulkan.h>
 #include <unordered_map>
 #include <mutex>
+#include <atomic>
 #include "vk_MemoryManager.h"   // FIX 2.1: use VMA for ring buffer allocation
+
+// Bumped whenever any live VkImageView/VkSampler that could be embedded in a
+// persistent descriptor set is destroyed (texture unload, RT resize, swapchain
+// resize). vk_DescriptorManager compares this once per frame in BeginFrame()
+// and fully flushes its persistent cache/pools if it changed since last seen.
+// Deliberately NOT included in vk_DescriptorManager.h's includes chain requirement —
+// declared here as a free extern so vk_Texture.cpp / vk_SH_RT.cpp / vk_HW.cpp can
+// bump it without pulling in the whole descriptor manager.
+extern std::atomic<uint64_t> g_vkDescriptorEpoch;
 
 // Maintain a ring buffer of pools matched to the frames in flight
 constexpr uint32_t VK_MAX_FRAMES_IN_FLIGHT = CHW::MAX_FRAMES_IN_FLIGHT;
@@ -14,7 +24,7 @@ class vk_DescriptorManager
     static constexpr uint32_t kMaxConcurrentContexts = 16;
 
     // Context 0 must independently survive a FULL serial frame — either
-    // -vk_mt_record is off, or any single frame's scene-size fallback
+    // -vk_mt_record_off is used, or any single frame's scene-size fallback
     // (totalPackets < kMinPacketsPerWorker*2 in rVK.cpp) dips below the MT
     // threshold, both of which funnel 100% of static-geometry recording
     // through context 0 alone. 64MB matches the proven pre-MT single-context
@@ -54,6 +64,21 @@ class vk_DescriptorManager
     mutable std::mutex m_cacheMutex[kCacheShards];
     std::unordered_map<uint64_t, VkDescriptorSet> m_setCache[VK_MAX_FRAMES_IN_FLIGHT][kCacheShards];
 
+    // ── Increment 8.3: cross-frame persistent descriptor set cache ──────────
+    // Unlike m_descriptorPools[frame][ctx] (reset every BeginFrame), these pools
+    // and this cache survive across frames. Only flushed when g_vkDescriptorEpoch
+    // changes (a real texture/RT view was destroyed somewhere).
+    static constexpr uint32_t kPersistentMaxSetsPerContext = 4096;
+    VkDescriptorPool m_persistentPool = VK_NULL_HANDLE;
+    std::mutex m_persistentAllocMutex;
+    mutable std::mutex m_persistentCacheMutex[kCacheShards];
+    std::unordered_map<uint64_t, VkDescriptorSet> m_persistentSetCache[kCacheShards];
+    uint64_t m_lastSeenDescriptorEpoch = 0;
+    bool     m_persistentPoolExhaustedWarned = false;
+
+    void CreatePersistentPools();
+    void FlushPersistentCacheIfEpochChanged();   // main-thread only, called from BeginFrame
+
 public:
     vk_DescriptorManager();
     ~vk_DescriptorManager();
@@ -76,6 +101,17 @@ public:
 
     VkDescriptorSet FindCachedSet(uint64_t hash) const;
     void InsertCachedSet(uint64_t hash, VkDescriptorSet set);
+
+    // Returns VK_NULL_HANDLE on miss. Safe to call from any worker (shard-locked).
+    VkDescriptorSet FindPersistentSet(uint64_t hash) const;
+    void InsertPersistentSet(uint64_t hash, VkDescriptorSet set);
+    // Allocates from context 0's persistent pool ONLY — persistent sets are built
+    // once and read by all workers afterward, so there is no need for a persistent
+    // pool per worker context; this also avoids fragmenting the 4096-set budget
+    // across up to 16 contexts. Thread-safe via m_persistentCacheMutex sharding
+    // is NOT sufficient here (vkAllocateDescriptorSets on a shared pool isn't
+    // reentrant) — guard allocation itself with a dedicated small mutex.
+    VkDescriptorSet AllocatePersistentDescriptorSet(VkDescriptorSetLayout layout);
 
 private:
     void EnsureContextLayout();   // one-time: detect config, compute slice base/capacity

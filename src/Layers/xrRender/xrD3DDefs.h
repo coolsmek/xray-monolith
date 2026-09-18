@@ -10,7 +10,7 @@
 
 #include <vulkan/vulkan.h>
 
-// â”€â”€ Shader wrappers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Shader wrappers ───────────────────────────────────────────────────────────────────────────────────────────────────────
 // Store the SPIR-V blob pointer + size AND the live VkShaderModule handle.
 // module is VK_NULL_HANDLE when only raw HLSL bytecode was stored (needs DXC).
 struct VkVertexShaderWrapper   { void* pSPIRV; size_t size; VkShaderModule module = VK_NULL_HANDLE; char entryPoint[64] = "main"; char name[128] = ""; unsigned long Release() { return 0; } };
@@ -28,11 +28,11 @@ typedef VkDomainShaderWrapper    ID3DDomainShader;
 typedef VkComputeShaderWrapper   ID3DComputeShader;
 
 
-// â”€â”€ Input layout â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Input layout ───────────────────────────────────────────────────────────────────────────────────────────────────────
 struct VkInputLayoutWrapper    { void* pDesc; unsigned int count; unsigned long Release() { return 0; } };
 typedef VkInputLayoutWrapper     ID3DInputLayout;
 
-// â”€â”€ Buffer wrapper â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Buffer wrapper ───────────────────────────────────────────────────────────────────────────────────────────────────────
 enum D3D_USAGE {
     D3D_USAGE_DEFAULT = 0,
     D3D_USAGE_IMMUTABLE = 1,
@@ -84,7 +84,7 @@ typedef VkBufferWrapper          ID3DBuffer;
 typedef VkBufferWrapper          ID3DVertexBuffer;
 typedef VkBufferWrapper          ID3DIndexBuffer;
 
-// â”€â”€ View wrappers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── View wrappers ───────────────────────────────────────────────────────────────────────────────────────────────────────
 // currentLayout tracks the live Vulkan image layout so u_setrt() can supply
 // the correct oldLayout in pipeline barriers (avoiding UNDEFINED discard every pass).
 struct VkRTVWrapper            { VkImageView view; VkImage image; VkFormat format; VkImageLayout currentLayout = VK_IMAGE_LAYOUT_UNDEFINED; u32 width = 0; u32 height = 0; };
@@ -97,7 +97,7 @@ typedef VkDSVWrapper             ID3DDepthStencilView;
 typedef VkSRVWrapper             ID3DShaderResourceView;
 typedef VkUAVWrapper             ID3DUnorderedAccessView;
 
-// â”€â”€ Texture wrappers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Texture wrappers ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
 struct VkTexture2DWrapper {
     VkImage        image       = VK_NULL_HANDLE;
@@ -109,8 +109,10 @@ struct VkTexture2DWrapper {
     unsigned int   width       = 0;
     unsigned int   height      = 0;
     unsigned int   mips        = 0;
-    unsigned long Release() { return 0; }
-    unsigned long AddRef()  { return 1; }
+    long refcount = 1;   // ADD — matches VkBufferWrapper's convention; factory functions (vk_CreateTexture2D
+                         // et al.) hand back an object the caller already owns one reference to.
+    unsigned long Release();              // CHANGED — was "{ return 0; }"; real definition in vk_Texture.cpp
+    unsigned long AddRef()  { return ++refcount; }   // CHANGED — was "{ return 1; }"
     // D3D9-style surface lock stubs (used by gifPlayer.cpp D3D9 fallback path)
     int LockRect(unsigned int /*level*/, D3DLOCKED_RECT* pR, const void*, unsigned int) {
         if (pR) { pR->Pitch = (int)(width * 4); pR->pBits = nullptr; }
@@ -125,7 +127,7 @@ typedef VkTexture2DWrapper       ID3DTexture2D;
 typedef VkTexture3DWrapper       ID3DTexture3D;
 typedef VkTexture2DWrapper       ID3DBaseTexture; // cubemaps also use 2D image arrays
 
-// â”€â”€ Blob / shader macro / include (DXC output compatible) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Blob / shader macro / include (DXC output compatible) ───────────────────────────────────────────────────────────────────────────────────────────────────────
 // ID3DBlob â€” reuse a simple byte buffer struct; DXC outputs these
 struct VkBlobWrapper           { void* pData; size_t size; };
 typedef VkBlobWrapper            ID3DBlob;
@@ -137,7 +139,7 @@ struct D3D_SUBRESOURCE_DATA    { const void* pSysMem; unsigned int SysMemPitch; 
 
 typedef void* ID3DInclude;
 
-// â”€â”€ Pipeline state stubs â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Pipeline state stubs ───────────────────────────────────────────────────────────────────────────────────────────────────────
 // VK uses monolithic pipeline objects; these are held in CHW's pipeline cache
 typedef void* ID3DRasterizerState;
 typedef void* ID3DBlendState;
@@ -150,7 +152,7 @@ struct ID3DState {
     static ID3DState* Create(const T&) { return nullptr; }
 };
 
-// â”€â”€ Context / device / query stubs â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Context / device / query stubs ───────────────────────────────────────────────────────────────────────────────────────────────────────
 struct VkDeviceWrapper {
     int CreateBuffer(const D3D_BUFFER_DESC* desc, const void* subData, VkBufferWrapper** ppBuffer);
     // D3D9-style vertex/index buffer creation stubs used by FVisual/FSkinned (DX9 fallback path).
@@ -206,13 +208,13 @@ struct D3D_INPUT_ELEMENT_DESC { int dummy; };
 #define D3D_COMPARISON_GREATER_EQUAL 7
 #define D3D_COMPARISON_ALWAYS 8
 
-// â”€â”€ Map D3D11 names used in R_Backend.h to our Vulkan wrappers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Map D3D11 names used in R_Backend.h to our Vulkan wrappers ───────────────────────────────────────────────────────────────────────────────────────────────────────
 typedef ID3DHullShader           ID3D11HullShader;
 typedef ID3DDomainShader         ID3D11DomainShader;
 typedef ID3DComputeShader        ID3D11ComputeShader;
 typedef ID3DUnorderedAccessView  ID3D11UnorderedAccessView;
 
-// â”€â”€ Compatibility macros â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Compatibility macros ───────────────────────────────────────────────────────────────────────────────────────────────────────
 #define DX10_ONLY(expr)  ((void)0)
 #define DX11_ONLY(expr)  ((void)0)
 

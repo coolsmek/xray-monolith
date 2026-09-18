@@ -9,6 +9,7 @@
 #include "../vk_DiagTimer.h"
 #include <vector>
 #include <algorithm>
+#include <cstdio>
 #include <utility>
 #include <unordered_set>
 
@@ -152,6 +153,58 @@ void vk_PipelineCacheManager::Destroy()
     }
     m_device        = VK_NULL_HANDLE;
     m_pipelineCache = VK_NULL_HANDLE;
+}
+
+void vk_PipelineCacheManager::BuildCacheFileName(const VkPhysicalDeviceProperties& devProps, char* outName, size_t outSize)
+{
+    // 16-byte UUID -> 32 hex chars. vendorID/deviceID included too so a UUID
+    // collision (shouldn't happen, but defense in depth) still can't cross-load.
+    char uuidHex[33] = {};
+    for (int i = 0; i < VK_UUID_SIZE; ++i)
+        sprintf_s(uuidHex + i * 2, 3, "%02x", devProps.pipelineCacheUUID[i]);
+
+    // Shares the same "shadercache\" subfolder (under $app_data_root$) that
+    // vk_ShaderCompiler.cpp's SPIR-V disk cache already creates — keeps all
+    // Vulkan-renderer disk caches grouped in one place instead of littering
+    // the appdata root.
+    sprintf_s(outName, outSize, "shadercache\\vk_pipeline_cache_%08x_%08x_%s.bin",
+              devProps.vendorID, devProps.deviceID, uuidHex);
+}
+
+bool vk_PipelineCacheManager::ValidateHeader(const void* data, size_t size, const VkPhysicalDeviceProperties& devProps)
+{
+    if (!data || size < sizeof(VkPipelineCacheHeaderVersionOne))
+        return false;
+
+    VkPipelineCacheHeaderVersionOne header;
+    memcpy(&header, data, sizeof(header));
+
+    if (header.headerSize != sizeof(VkPipelineCacheHeaderVersionOne)) return false;
+    if (header.headerVersion != VK_PIPELINE_CACHE_HEADER_VERSION_ONE) return false;
+    if (header.vendorID != devProps.vendorID) return false;
+    if (header.deviceID != devProps.deviceID) return false;
+    if (memcmp(header.pipelineCacheUUID, devProps.pipelineCacheUUID, VK_UUID_SIZE) != 0) return false;
+
+    return true;
+}
+
+bool vk_PipelineCacheManager::GetCacheData(std::vector<uint8_t>& outBlob) const
+{
+    if (m_device == VK_NULL_HANDLE || m_pipelineCache == VK_NULL_HANDLE)
+        return false;
+
+    size_t size = 0;
+    if (vkGetPipelineCacheData(m_device, m_pipelineCache, &size, nullptr) != VK_SUCCESS || size == 0)
+        return false;
+
+    outBlob.resize(size);
+    if (vkGetPipelineCacheData(m_device, m_pipelineCache, &size, outBlob.data()) != VK_SUCCESS)
+    {
+        outBlob.clear();
+        return false;
+    }
+    outBlob.resize(size); // driver may report a smaller final size than the query
+    return true;
 }
 
 // FIX 2.3: releases a duplicate PipelineEntry that lost the double-checked-locking race

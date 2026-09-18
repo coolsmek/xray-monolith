@@ -6,6 +6,7 @@
 #include "xr_IOConsole.h"
 #include "MonitorList.h"
 
+extern ENGINE_API int g_current_renderer;
 void CRenderDevice::_Destroy(BOOL bKeepTextures)
 {
 	DU->OnDeviceDestroy();
@@ -26,8 +27,13 @@ void CRenderDevice::Destroy(void)
 {
 	if (!b_is_Ready) return;
 
-//This did not work on the Vulkan-AVX build...
-	if (Console && xr_strcmp(Console->GetString("renderer"), "renderer_vk") == 0)
+	// Console is already destroyed by this point in the shutdown sequence
+	// (destroyConsole() runs before destroyEngine()/Device.Destroy() — see
+	// x_ray.cpp), so Console->GetString("renderer") always returns garbage
+	// here (Console is null). g_current_renderer is set once at renderer-init
+	// time (EngineAPI.cpp) independent of the console command system and
+	// remains valid through shutdown.
+	if (g_current_renderer == 5) // R_VK
 		Log("Destroying Vulkan Instance...");
 	else
 		Log("Destroying Direct3D...");

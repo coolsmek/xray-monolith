@@ -7,6 +7,9 @@
 #include "../RenderTarget/vk_LayoutTransitions.h"
 #include "../Managers/vk_MemoryManager.h"
 #include "../r2_types.h"
+#include <atomic>
+
+extern std::atomic<uint64_t> g_vkDescriptorEpoch;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // DDS structure definitions
@@ -926,9 +929,28 @@ void vk_DestroyTexture2D(VkTexture2DWrapper& wrapper)
                 vkDestroyImageView(dev, wrapper.imageView, nullptr);
             if (wrapper.image != VK_NULL_HANDLE && wrapper.alloc != nullptr)
                 MemoryManager.DestroyImage(wrapper.image, static_cast<VmaAllocation>(wrapper.alloc));
+
+            g_vkDescriptorEpoch.fetch_add(1, std::memory_order_relaxed);
         }
     );
 
     wrapper = VkTexture2DWrapper{};
 }
 
+unsigned long VkTexture2DWrapper::Release()
+{
+    long count = --refcount;
+    if (count == 0)
+    {
+        vk_DestroyTexture2D(*this);   // already epoch-bumps (Increment 8.3) inside its deferred lambda
+        xr_delete(this);
+    }
+    else if (count < 0)
+    {
+        // Defensive: should be structurally impossible if every AddRef is matched, but a negative
+        // count here would mean a double-Release slipped through — this stub was previously a
+        // total no-op, so any latent double-release bug in a caller was invisible until now.
+        Msg("! VK ERROR: VkTexture2DWrapper refcount went negative (%ld) — double Release()?", count);
+    }
+    return (unsigned long)(count > 0 ? count : 0);
+}

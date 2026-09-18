@@ -1052,14 +1052,39 @@ void vk_EnsureRenderPassActive(VkCommandBuffer cmd)
     if (!render || !render->Target)
         return;
 
+    const bool rpDiag = !!strstr(Core.Params, "-vk_rp_diag");
+
     if (HW.HasPendingTransfers() || RCache.CheckAndResetRenderPassDirty())
     {
+        const bool hadPendingXfers = HW.HasPendingTransfers();
+        const bool wasSwapchainTgt = !RCache.get_RT(0);
+
         if (render->Target->m_bRenderingPassActive)
         {
             vkCmdEndRendering(cmd);
             render->Target->m_bRenderingPassActive = false;
+
+            // Dynamic rendering has no subpass-dependency equivalent between
+            // separate begin/end scopes in one command buffer. Closing and
+            // later reopening the SAME swapchain image mid-frame (the
+            // CLEAR -> close -> LOAD reopen pattern) leaves the second
+            // scope's writes unsynchronized relative to the first from the
+            // validator's point of view — this is what trips
+            // SYNC-HAZARD-PRESENT-AFTER-WRITE at present time. Insert an
+            // explicit same-layout WAW memory barrier to close the gap.
+            if (wasSwapchainTgt)
+            {
+                vk_TransitionImageLayout(cmd, HW.m_vkSCImages[HW.m_vkCurrentImageIndex], VK_IMAGE_ASPECT_COLOR_BIT,
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+            }
+
+            if (rpDiag)
+                Msg("~ [RP DIAG] mid-frame CLOSE  f%u img=%u pendingXfers=%d",
+                    Device.dwFrame, HW.m_vkCurrentImageIndex, hadPendingXfers ? 1 : 0);
         }
-        if (HW.HasPendingTransfers())
+        if (hadPendingXfers)
             HW.FlushDeferredTransfers();
     }
 
@@ -1206,6 +1231,11 @@ void vk_EnsureRenderPassActive(VkCommandBuffer cmd)
     vkCmdBeginRendering(cmd, &renderInfo);
     render->Target->m_bRenderingPassActive = true;
     RCache.m_ctx->m_pipelineDirty = true;   // NEW: force full re-eval on the first draw of every new pass instance
+
+    if (rpDiag && !RCache.get_RT(0))
+        Msg("~ [RP DIAG] mid-frame REOPEN on SWAPCHAIN f%u img=%u loadOp=%s",
+            Device.dwFrame, HW.m_vkCurrentImageIndex,
+            (colorAttachments[0].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD) ? "LOAD" : "CLEAR");
 
     VkViewport viewport{};
     viewport.x        = 0.0f;

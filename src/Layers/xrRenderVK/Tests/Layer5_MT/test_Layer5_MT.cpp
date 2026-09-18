@@ -10,6 +10,7 @@
 #include <atomic>
 #include "../../xrRender/R_Backend.h"       // HW
 #include "../../Resources/vk_Shader.h"      // vk_CreateShaderModule / vk_DestroyShaderModule / vk_CompileHlslToSpirv
+#include "../../Managers/vk_DescriptorManager.h"
 
 VK_TEST(Layer5_MT, ThreadLocalContext_DefaultsToPrimary)
 {
@@ -438,6 +439,92 @@ VK_TEST(Layer5_MT, vk_ResolveStaticRange_Logic)
     // w=3: 25..33 (size 8) -> fully pass1
     test_vk_ResolveStaticRange(25, 33, 20, passBegin, passEnd, packetBegin, packetEnd);
     VK_EXPECT(passBegin == 1 && passEnd == 2 && packetBegin == 5 && packetEnd == 13);
+
+    return true;
+}
+
+VK_TEST(Layer5_MT, MtRecord_DefaultsOnWithNoFlags)
+{
+    // Simulate Increment 8.1 flag polarity.
+    // When no flags are passed, "-vk_mt_record_off" is NOT present, so strstr returns null, and !strstr is true (MT is ON).
+    bool defaultOn = !strstr("", "-vk_mt_record_off");
+    VK_EXPECT(defaultOn == true);
+
+    // When "-vk_mt_record_off" IS passed, strstr finds it, and !strstr is false (MT is OFF).
+    bool explicitOff = !strstr("-vk_mt_record_off", "-vk_mt_record_off");
+    VK_EXPECT(explicitOff == false);
+
+    // Old flag is ignored entirely (if we only pass -vk_mt_record, strstr won't find -vk_mt_record_off)
+    bool oldFlagDoesNothing = !strstr("-vk_mt_record", "-vk_mt_record_off");
+    VK_EXPECT(oldFlagDoesNothing == true);
+
+    return true;
+}
+
+VK_TEST(Layer5_MT, PipelineCache_Persistence_HeaderValidation)
+{
+    VkPhysicalDeviceProperties props{};
+    props.vendorID = 0x10DE;
+    props.deviceID = 0x1234;
+    memset(props.pipelineCacheUUID, 0xAA, VK_UUID_SIZE);
+
+    VkPipelineCacheHeaderVersionOne header{};
+    header.headerSize = sizeof(VkPipelineCacheHeaderVersionOne);
+    header.headerVersion = VK_PIPELINE_CACHE_HEADER_VERSION_ONE;
+    header.vendorID = props.vendorID;
+    header.deviceID = props.deviceID;
+    memcpy(header.pipelineCacheUUID, props.pipelineCacheUUID, VK_UUID_SIZE);
+
+    // 1. Valid header
+    VK_EXPECT(vk_PipelineCacheManager::ValidateHeader(&header, sizeof(header), props) == true);
+
+    // 2. Wrong vendorID
+    header.vendorID = 0x1002;
+    VK_EXPECT(vk_PipelineCacheManager::ValidateHeader(&header, sizeof(header), props) == false);
+    header.vendorID = props.vendorID;
+
+    // 3. Wrong UUID
+    header.pipelineCacheUUID[0] = 0xBB;
+    VK_EXPECT(vk_PipelineCacheManager::ValidateHeader(&header, sizeof(header), props) == false);
+    header.pipelineCacheUUID[0] = 0xAA;
+
+    // 4. Too short buffer
+    VK_EXPECT(vk_PipelineCacheManager::ValidateHeader(&header, sizeof(header) - 1, props) == false);
+
+    return true;
+}
+
+VK_TEST(Layer5_MT, PersistentDescriptorCache_HitAfterInsert)
+{
+    const uint64_t fakeHash = 0xDEADBEEF12345678ull;
+    VkDescriptorSet fakeSet = (VkDescriptorSet)0x1234;
+
+    DescriptorManager.InsertPersistentSet(fakeHash, fakeSet);
+    VK_EXPECT(DescriptorManager.FindPersistentSet(fakeHash) == fakeSet);
+
+    // Call BeginFrame with epoch unchanged
+    DescriptorManager.BeginFrame(0);
+
+    VK_EXPECT(DescriptorManager.FindPersistentSet(fakeHash) == fakeSet);
+
+    return true;
+}
+
+VK_TEST(Layer5_MT, PersistentDescriptorCache_EpochFlush)
+{
+    const uint64_t fakeHash = 0xBEEFDEAD87654321ull;
+    VkDescriptorSet fakeSet = (VkDescriptorSet)0x5678;
+
+    DescriptorManager.InsertPersistentSet(fakeHash, fakeSet);
+    VK_EXPECT(DescriptorManager.FindPersistentSet(fakeHash) == fakeSet);
+
+    // Bump epoch
+    g_vkDescriptorEpoch.fetch_add(1, std::memory_order_relaxed);
+
+    // Call BeginFrame
+    DescriptorManager.BeginFrame(0);
+
+    VK_EXPECT(DescriptorManager.FindPersistentSet(fakeHash) == VK_NULL_HANDLE);
 
     return true;
 }

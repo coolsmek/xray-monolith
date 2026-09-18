@@ -276,6 +276,7 @@ static void vk_AggregateAndResetWorkerStats(uint32_t workerCount)
     {
         g_vkPrimaryContext.s_sets_built  += g_vkWorkerContexts[w].s_sets_built;
         g_vkPrimaryContext.s_sets_reused += g_vkWorkerContexts[w].s_sets_reused;
+        g_vkPrimaryContext.s_sets_persistent_hit += g_vkWorkerContexts[w].s_sets_persistent_hit;
         g_vkPrimaryContext.s_binds       += g_vkWorkerContexts[w].s_binds;
         g_vkPrimaryContext.diag_pipeHits += g_vkWorkerContexts[w].diag_pipeHits;
         g_vkPrimaryContext.diag_pipeMisses += g_vkWorkerContexts[w].diag_pipeMisses;
@@ -306,7 +307,7 @@ static void vk_AggregateAndResetWorkerStats(uint32_t workerCount)
         RCache.stat.r.s_dynamic_4B.verts += g_vkWorkerContexts[w].stat_r.s_dynamic_4B.verts;
         RCache.stat.r.s_dynamic_4B.dips  += g_vkWorkerContexts[w].stat_r.s_dynamic_4B.dips;
 
-        g_vkWorkerContexts[w].s_sets_built = g_vkWorkerContexts[w].s_sets_reused = g_vkWorkerContexts[w].s_binds = 0;
+        g_vkWorkerContexts[w].s_sets_built = g_vkWorkerContexts[w].s_sets_reused = g_vkWorkerContexts[w].s_sets_persistent_hit = g_vkWorkerContexts[w].s_binds = 0;
         g_vkWorkerContexts[w].diag_pipeHits = g_vkWorkerContexts[w].diag_pipeMisses = g_vkWorkerContexts[w].diag_pipeCompiles = 0;
         g_vkWorkerContexts[w].stat_vs = g_vkWorkerContexts[w].stat_ps = 0;
         g_vkWorkerContexts[w].stat_r.s_static.verts = g_vkWorkerContexts[w].stat_r.s_static.dips = 0;
@@ -726,7 +727,11 @@ void CRender::Render()
         if (rperf) tg.Start();
         {
             const uint32_t frameSlot = HW.m_vkCurrentFrame % CHW::MAX_FRAMES_IN_FLIGHT;
-            const bool bMtRecord = !!strstr(Core.Params, "-vk_mt_record");
+            // Increment 8.1: MT record is now the default. -vk_mt_record_off remains as a
+            // permanent fallback toggle (e.g. driver bugs, A/B perf comparison, bisecting
+            // a regression). The old -vk_mt_record flag is no longer read anywhere — it's
+            // a harmless no-op if still present in a launch shortcut.
+            const bool bMtRecord = !strstr(Core.Params, "-vk_mt_record_off");
             const u32 count0 = (u32)GMBase.RGraph.mapStaticPasses[0][0].size();
             const u32 count1 = (u32)GMBase.RGraph.mapStaticPasses[0][1].size();
             const u32 totalPackets = count0 + count1;
@@ -870,7 +875,11 @@ void CRender::Render()
         }
 
         const uint32_t frameSlot = HW.m_vkCurrentFrame % CHW::MAX_FRAMES_IN_FLIGHT;
-        const bool bMtRecord = !!strstr(Core.Params, "-vk_mt_record");
+        // Increment 8.1: MT record is now the default. -vk_mt_record_off remains as a
+        // permanent fallback toggle (e.g. driver bugs, A/B perf comparison, bisecting
+        // a regression). The old -vk_mt_record flag is no longer read anywhere — it's
+        // a harmless no-op if still present in a launch shortcut.
+        const bool bMtRecord = !strstr(Core.Params, "-vk_mt_record_off");
         const u32 countDyn0 = (u32)GMBase.RGraph.mapDynamicPasses[0][0].size();
         const u32 countDyn1 = (u32)GMBase.RGraph.mapDynamicPasses[0][1].size();
         const u32 totalDynPackets = countDyn0 + countDyn1;
@@ -1021,11 +1030,12 @@ void CRender::Render()
     }
     static bool s_descStats = !!strstr(Core.Params, "-vk_desc_stats");
     if (s_descStats) {
-        Msg("VK DESC STATS f%u: %u built, %u reused, %u binds", Device.dwFrame, 
-            g_vkPrimaryContext.s_sets_built, g_vkPrimaryContext.s_sets_reused, g_vkPrimaryContext.s_binds);
+        Msg("VK DESC STATS f%u: %u built, %u reused, %u persistentHit, %u binds", Device.dwFrame, 
+            g_vkPrimaryContext.s_sets_built, g_vkPrimaryContext.s_sets_reused, 
+            g_vkPrimaryContext.s_sets_persistent_hit, g_vkPrimaryContext.s_binds);
     }
     g_vkPrimaryContext.diag_pipeHits = g_vkPrimaryContext.diag_pipeMisses = g_vkPrimaryContext.diag_pipeCompiles = 0;
-    g_vkPrimaryContext.s_sets_built = g_vkPrimaryContext.s_sets_reused = g_vkPrimaryContext.s_binds = 0;
+    g_vkPrimaryContext.s_sets_built = g_vkPrimaryContext.s_sets_reused = g_vkPrimaryContext.s_sets_persistent_hit = g_vkPrimaryContext.s_binds = 0;
 }
 
 // ── Skeleton Wallmarks ──────────────────────────────────────────────────────────

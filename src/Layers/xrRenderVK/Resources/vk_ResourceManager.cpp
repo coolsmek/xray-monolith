@@ -36,9 +36,16 @@ ID3DVertexBuffer* vk_ResourceManager::AllocAndUpload(
     // Heap-allocate a VkBufferWrapper and set its buffer handle.
     // VkBufferWrapper is typedef'd as both ID3DVertexBuffer and ID3DIndexBuffer.
     VkBufferWrapper* wrapper = xr_new<VkBufferWrapper>();
-    wrapper->buffer  = buf;
-    wrapper->memory  = VK_NULL_HANDLE;  // memory owned by VMA via alloc
-    wrapper->size    = (size_t)byteSize;
+    wrapper->buffer     = buf;
+    wrapper->memory     = VK_NULL_HANDLE;  // memory owned by VMA via alloc
+    wrapper->alloc      = alloc;           // BUGFIX: was never set — Release() destroyed with garbage alloc
+    wrapper->mapped_ptr = nullptr;         // static buffers are not persistently mapped
+    wrapper->size       = (size_t)byteSize;
+
+    const bool isIndexBuffer = (extraUsage & VK_BUFFER_USAGE_INDEX_BUFFER_BIT) != 0;
+    string128 bufName;
+    xr_sprintf(bufName, "Static %s (%uB)", isIndexBuffer ? "IB" : "VB", (unsigned)byteSize);
+    vk_SetDebugName(HW.m_vkDevice, VK_OBJECT_TYPE_BUFFER, (uint64_t)buf, bufName);
 
     // No longer tracking globally
 
@@ -106,6 +113,8 @@ ID3DVertexBuffer* vk_ResourceManager::CreateDynamicVertexBuffer(VkDeviceSize byt
     wrapper->mapped_ptr = mappedPtr;
     wrapper->size = (size_t)byteSize;
 
+    vk_SetDebugName(HW.m_vkDevice, VK_OBJECT_TYPE_BUFFER, (uint64_t)buf, "Dynamic VB (streaming ring)");
+
     return static_cast<ID3DVertexBuffer*>(wrapper);
 }
 
@@ -148,6 +157,8 @@ ID3DIndexBuffer* vk_ResourceManager::CreateDynamicIndexBuffer(VkDeviceSize byteS
     wrapper->alloc = alloc;
     wrapper->mapped_ptr = mappedPtr;
     wrapper->size = (size_t)byteSize;
+
+    vk_SetDebugName(HW.m_vkDevice, VK_OBJECT_TYPE_BUFFER, (uint64_t)buf, "Dynamic IB (streaming ring)");
 
     return static_cast<ID3DIndexBuffer*>(wrapper);
 }

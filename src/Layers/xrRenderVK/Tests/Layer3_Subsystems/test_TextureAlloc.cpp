@@ -96,4 +96,46 @@ VK_TEST(Texture, SamplerHasValidFilter)
     return true;
 }
 
+#include "../../Resources/vk_Texture.h"
+
+VK_TEST(Layer3_Subsystems, TextureWrapper_RefcountDestroysAtZero)
+{
+    VkTexture2DWrapper* wrapper = new VkTexture2DWrapper();
+    VK_EXPECT_VK(vk_CreateDummyTexture(*wrapper));
+    
+    // Default refcount is 1.
+    VK_EXPECT(wrapper->refcount == 1);
+    
+    wrapper->AddRef();
+    VK_EXPECT(wrapper->refcount == 2);
+    
+    unsigned long res1 = wrapper->Release();
+    VK_EXPECT(res1 == 1);
+    
+    // The second Release() will call xr_delete(this) and vk_DestroyTexture2D(*this).
+    unsigned long res2 = wrapper->Release();
+    VK_EXPECT(res2 == 0);
+    // wrapper is now deleted.
+    
+    return true;
+}
+
+VK_TEST(Layer3_Subsystems, TextureWrapper_SharedRefSurvivesOneRelease)
+{
+    VkTexture2DWrapper* wrapper = new VkTexture2DWrapper();
+    VK_EXPECT_VK(vk_CreateDummyTexture(*wrapper));
+    
+    // default 1
+    wrapper->AddRef(); // refcount = 2
+    wrapper->AddRef(); // refcount = 3
+    
+    wrapper->Release(); // refcount = 2
+    
+    unsigned long res = wrapper->Release(); // refcount = 1
+    VK_EXPECT(res == 1);
+    
+    wrapper->Release(); // refcount = 0 -> destroys
+    return true;
+}
+
 #endif // VK_ENABLE_TESTS

@@ -69,4 +69,33 @@ VK_TEST(Memory, DescriptorRingBufferMapped)
     return true;
 }
 
+#include "../../Resources/vk_ResourceManager.h"
+
+VK_TEST(Memory, AllocAndUpload_SetsAllocField)
+{
+    uint8_t data[64] = {0};
+    ID3DVertexBuffer* pVB = ResourceManager.CreateVertexBuffer(data, sizeof(data));
+    VK_EXPECT(pVB != nullptr);
+
+    VkBufferWrapper* wrapper = static_cast<VkBufferWrapper*>(pVB);
+    VK_EXPECT(wrapper->alloc != nullptr);
+    VK_EXPECT(wrapper->alloc != (void*)0xCDCDCDCDCDCDCDCDull);
+
+    wrapper->Release();
+    return true;
+}
+
+VK_TEST(Memory, AllocAndUpload_ReleaseDestroysCleanly)
+{
+    uint8_t data[64] = {0};
+    ID3DVertexBuffer* pVB = ResourceManager.CreateVertexBuffer(data, sizeof(data));
+    VK_EXPECT(pVB != nullptr);
+
+    VkBufferWrapper* wrapper = static_cast<VkBufferWrapper*>(pVB);
+    unsigned long res = wrapper->Release();
+    VK_EXPECT(res == 0); // Refcount should reach 0 and object should be destroyed safely
+
+    return true;
+}
+
 #endif // VK_ENABLE_TESTS

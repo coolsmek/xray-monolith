@@ -248,9 +248,35 @@ void CHW::CreateDevice(HWND hw, bool move_window)
     // Initialize VMA Memory Allocator
     MemoryManager.Initialize(m_vkInstance, m_vkPhysDevice, m_vkDevice);
 
-    // Pipeline cache
+    // Pipeline cache — Increment 8.2: try to seed from a validated on-disk blob
+    // from a previous session, saving the driver from recompiling every
+    // pipeline from scratch on every launch.
+    char pcacheFileName[128];
+    vk_PipelineCacheManager::BuildCacheFileName(m_vkDevProps, pcacheFileName, sizeof(pcacheFileName));
+
+    std::vector<uint8_t> pcacheDiskBlob;
+    if (IReader* r = FS.r_open("$app_data_root$", pcacheFileName))
+    {
+        const size_t sz = (size_t)r->length();
+        pcacheDiskBlob.resize(sz);
+        r->r(pcacheDiskBlob.data(), (u32)sz);
+        FS.r_close(r);
+
+        if (!vk_PipelineCacheManager::ValidateHeader(pcacheDiskBlob.data(), pcacheDiskBlob.size(), m_vkDevProps))
+        {
+            Msg("* VK: on-disk pipeline cache '%s' failed header validation (stale/foreign) — discarding", pcacheFileName);
+            pcacheDiskBlob.clear();
+        }
+        else
+        {
+            Msg("* VK: loaded on-disk pipeline cache '%s' (%u bytes)", pcacheFileName, (u32)pcacheDiskBlob.size());
+        }
+    }
+
     VkPipelineCacheCreateInfo pcci{};
-    pcci.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+    pcci.sType           = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+    pcci.initialDataSize = pcacheDiskBlob.size();
+    pcci.pInitialData    = pcacheDiskBlob.empty() ? nullptr : pcacheDiskBlob.data();
     vkCreatePipelineCache(m_vkDevice, &pcci, nullptr, &m_vkPipelineCache);
 
     // Initialize our Stateful Pipeline Cache Manager
@@ -432,9 +458,35 @@ void CHW::CreateDevice_NoSwapchain(HWND hw, bool move_window, u32 width, u32 hei
     // VMA
     MemoryManager.Initialize(m_vkInstance, m_vkPhysDevice, m_vkDevice);
 
-    // Pipeline cache
+    // Pipeline cache — Increment 8.2: try to seed from a validated on-disk blob
+    // from a previous session, saving the driver from recompiling every
+    // pipeline from scratch on every launch.
+    char pcacheFileName[128];
+    vk_PipelineCacheManager::BuildCacheFileName(m_vkDevProps, pcacheFileName, sizeof(pcacheFileName));
+
+    std::vector<uint8_t> pcacheDiskBlob;
+    if (IReader* r = FS.r_open("$app_data_root$", pcacheFileName))
+    {
+        const size_t sz = (size_t)r->length();
+        pcacheDiskBlob.resize(sz);
+        r->r(pcacheDiskBlob.data(), (u32)sz);
+        FS.r_close(r);
+
+        if (!vk_PipelineCacheManager::ValidateHeader(pcacheDiskBlob.data(), pcacheDiskBlob.size(), m_vkDevProps))
+        {
+            Msg("* VK: on-disk pipeline cache '%s' failed header validation (stale/foreign) — discarding", pcacheFileName);
+            pcacheDiskBlob.clear();
+        }
+        else
+        {
+            Msg("* VK: loaded on-disk pipeline cache '%s' (%u bytes)", pcacheFileName, (u32)pcacheDiskBlob.size());
+        }
+    }
+
     VkPipelineCacheCreateInfo pcci{};
-    pcci.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+    pcci.sType           = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+    pcci.initialDataSize = pcacheDiskBlob.size();
+    pcci.pInitialData    = pcacheDiskBlob.empty() ? nullptr : pcacheDiskBlob.data();
     vkCreatePipelineCache(m_vkDevice, &pcci, nullptr, &m_vkPipelineCache);
     PipelineCache.Initialize(m_vkDevice, m_vkPipelineCache);
 
@@ -592,6 +644,25 @@ void CHW::DestroyDevice()
     vk_DestroyFramebuffers();
     vk_DestroyDepthBuffer();
     vk_DestroySwapchain();
+
+    // Increment 8.2: persist the compiled pipeline cache for next launch.
+    // Must run before PipelineCache.Destroy() and before vkDestroyDevice()
+    // while m_vkDevice/m_vkPipelineCache are both still valid.
+    {
+        std::vector<uint8_t> pcacheBlob;
+        if (PipelineCache.GetCacheData(pcacheBlob) && !pcacheBlob.empty())
+        {
+            char pcacheFileName[128];
+            vk_PipelineCacheManager::BuildCacheFileName(m_vkDevProps, pcacheFileName, sizeof(pcacheFileName));
+
+            if (IWriter* w = FS.w_open("$app_data_root$", pcacheFileName))
+            {
+                w->w(pcacheBlob.data(), (u32)pcacheBlob.size());
+                FS.w_close(w);
+                Msg("* VK: saved pipeline cache '%s' (%u bytes)", pcacheFileName, (u32)pcacheBlob.size());
+            }
+        }
+    }
 
     // Clean up Pipeline Cache Manager
     PipelineCache.Destroy();
@@ -943,6 +1014,8 @@ void CHW::vk_DestroySwapchain()
 
     if (m_vkSwapchain != VK_NULL_HANDLE)
     { vkDestroySwapchainKHR(m_vkDevice, m_vkSwapchain, nullptr); m_vkSwapchain = VK_NULL_HANDLE; }
+
+    g_vkDescriptorEpoch.fetch_add(1, std::memory_order_relaxed);
 }
 
 void CHW::vk_RecreateSwapchain()
@@ -1010,6 +1083,8 @@ void CHW::vk_DestroyDepthBuffer()
     if (m_vkDepthView   != VK_NULL_HANDLE) { vkDestroyImageView(m_vkDevice,  m_vkDepthView,   nullptr); m_vkDepthView   = VK_NULL_HANDLE; }
     if (m_vkDepthImage  != VK_NULL_HANDLE) { vkDestroyImage(m_vkDevice,      m_vkDepthImage,  nullptr); m_vkDepthImage  = VK_NULL_HANDLE; }
     if (m_vkDepthMemory != VK_NULL_HANDLE) { vkFreeMemory(m_vkDevice,        m_vkDepthMemory, nullptr); m_vkDepthMemory = VK_NULL_HANDLE; }
+
+    g_vkDescriptorEpoch.fetch_add(1, std::memory_order_relaxed);
 }
 
 // ─── Framebuffers (stubs — need render pass to be created first by CRender) ──

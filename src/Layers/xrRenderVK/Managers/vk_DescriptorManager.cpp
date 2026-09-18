@@ -7,6 +7,8 @@
 vk_DescriptorManager DescriptorManager;
 extern thread_local u32 g_vkWorkerId;
 
+std::atomic<uint64_t> g_vkDescriptorEpoch{0};
+
 vk_DescriptorManager::vk_DescriptorManager()
     : m_device(VK_NULL_HANDLE)
     , m_currentFrameIndex(0)
@@ -32,6 +34,7 @@ void vk_DescriptorManager::Initialize(VkDevice device, VkPhysicalDevice physDevi
 {
     m_device = device;
     CreateDescriptorPools();
+    CreatePersistentPools();
     CreateDynamicUniformBuffers(physDevice);
 }
 
@@ -59,6 +62,13 @@ void vk_DescriptorManager::Destroy()
             m_dynamicUniformMapped[i] = nullptr;
         }
     }
+
+    if (m_persistentPool != VK_NULL_HANDLE)
+    {
+        vkDestroyDescriptorPool(m_device, m_persistentPool, nullptr);
+        m_persistentPool = VK_NULL_HANDLE;
+    }
+
     m_device = VK_NULL_HANDLE;
 }
 
@@ -124,7 +134,12 @@ void vk_DescriptorManager::CreateDynamicUniformBuffers(VkPhysicalDevice physDevi
             &allocInfo);
 
         if (res == VK_SUCCESS)
+        {
             m_dynamicUniformMapped[i] = allocInfo.pMappedData;
+            string64 uboName;
+            xr_sprintf(uboName, "Descriptor Dynamic UBO Ring [frame %u]", i);
+            vk_SetDebugName(m_device, VK_OBJECT_TYPE_BUFFER, (uint64_t)m_dynamicUniformBuffer[i], uboName);
+        }
         else
             Msg("! vk_DescriptorManager: Failed to create dynamic uniform buffer[%u] (%d)", i, (int)res);
     }
@@ -145,7 +160,7 @@ void vk_DescriptorManager::EnsureContextLayout()
 {
     if (m_contextLayoutReady) return;
 
-    m_mtRecordConfigured = strstr(Core.Params, "-vk_mt_record") != nullptr;
+    m_mtRecordConfigured = !strstr(Core.Params, "-vk_mt_record_off");
     const u32 hwWorkers = ttapi_GetWorkersCount();
     u32 cap = m_mtRecordConfigured ? _min(hwWorkers, CHW::VK_GBUFFER_WORKERS) : 0;
     // Mirrors rVK.cpp's `canUseMT` gate (maxWorkers >= 2) exactly — MUST stay in
@@ -191,6 +206,7 @@ void vk_DescriptorManager::EnsureContextLayout()
 
 void vk_DescriptorManager::BeginFrame(uint32_t frameIndex)
 {
+    FlushPersistentCacheIfEpochChanged();   // main-thread-only, before any worker touches the manager
     EnsureContextLayout();   // one-time; no-op after the first call
 
     // Main-thread-only, strictly before any worker touches the manager this frame.
@@ -264,4 +280,78 @@ void vk_DescriptorManager::InsertCachedSet(uint64_t hash, VkDescriptorSet set)
     vk_ScopedLockTimer lt(w);
     std::lock_guard<std::mutex> lock(m_cacheMutex[shard]);
     m_setCache[m_currentFrameIndex][shard][hash] = set;
+}
+
+void vk_DescriptorManager::CreatePersistentPools()
+{
+    VkDescriptorPoolSize poolSizes[] = {
+        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         kPersistentMaxSetsPerContext },
+        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, kPersistentMaxSetsPerContext },
+        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kPersistentMaxSetsPerContext },
+        { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,          kPersistentMaxSetsPerContext },
+        { VK_DESCRIPTOR_TYPE_SAMPLER,                kPersistentMaxSetsPerContext },
+    };
+    VkDescriptorPoolCreateInfo poolInfo{};
+    poolInfo.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    poolInfo.poolSizeCount = sizeof(poolSizes) / sizeof(poolSizes[0]);
+    poolInfo.pPoolSizes    = poolSizes;
+    poolInfo.maxSets       = kPersistentMaxSetsPerContext;
+    poolInfo.flags         = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+    vkCreateDescriptorPool(m_device, &poolInfo, nullptr, &m_persistentPool);
+}
+
+void vk_DescriptorManager::FlushPersistentCacheIfEpochChanged()
+{
+    const uint64_t epoch = g_vkDescriptorEpoch.load(std::memory_order_relaxed);
+    if (epoch == m_lastSeenDescriptorEpoch) return;
+
+    vkResetDescriptorPool(m_device, m_persistentPool, 0);
+    for (uint32_t s = 0; s < kCacheShards; ++s)
+        m_persistentSetCache[s].clear();
+
+    m_persistentPoolExhaustedWarned = false;
+    m_lastSeenDescriptorEpoch = epoch;
+
+    static bool s_descStatsFlag = !!strstr(Core.Params, "-vk_desc_stats");
+    if (s_descStatsFlag)
+        Msg("* vk_DescriptorManager: persistent descriptor cache flushed (epoch=%llu)", (unsigned long long)epoch);
+}
+
+VkDescriptorSet vk_DescriptorManager::FindPersistentSet(uint64_t hash) const
+{
+    const uint32_t shard = hash % kCacheShards;
+    std::lock_guard<std::mutex> lock(m_persistentCacheMutex[shard]);
+    auto& cache = m_persistentSetCache[shard];
+    auto it = cache.find(hash);
+    return it != cache.end() ? it->second : VK_NULL_HANDLE;
+}
+
+void vk_DescriptorManager::InsertPersistentSet(uint64_t hash, VkDescriptorSet set)
+{
+    const uint32_t shard = hash % kCacheShards;
+    std::lock_guard<std::mutex> lock(m_persistentCacheMutex[shard]);
+    m_persistentSetCache[shard][hash] = set;
+}
+
+VkDescriptorSet vk_DescriptorManager::AllocatePersistentDescriptorSet(VkDescriptorSetLayout layout)
+{
+    std::lock_guard<std::mutex> lock(m_persistentAllocMutex);
+    VkDescriptorSetAllocateInfo allocInfo{};
+    allocInfo.sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    allocInfo.descriptorPool     = m_persistentPool;
+    allocInfo.descriptorSetCount = 1;
+    allocInfo.pSetLayouts        = &layout;
+
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    VkResult res = vkAllocateDescriptorSets(m_device, &allocInfo, &set);
+    if (res != VK_SUCCESS)
+    {
+        if (!m_persistentPoolExhaustedWarned)
+        {
+            Msg("! vk_DescriptorManager: persistent descriptor pool exhausted (%d) — falling back to per-frame cache for remaining new materials this session", (int)res);
+            m_persistentPoolExhaustedWarned = true;
+        }
+        return VK_NULL_HANDLE;   // caller must fall back to the existing per-frame path
+    }
+    return set;
 }

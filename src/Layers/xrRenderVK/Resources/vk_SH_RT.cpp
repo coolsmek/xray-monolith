@@ -3,6 +3,9 @@
 
 #include "../xrRender/ResourceManager.h"
 #include "vk_TextureUtils.h"
+#include <atomic>
+
+extern std::atomic<uint64_t> g_vkDescriptorEpoch;
 
 #include "../xrRender/dxRenderDeviceRender.h"
 #define CHK_VK(expr) do { VkResult res = (expr); R_ASSERT2(res == VK_SUCCESS, "Vulkan error"); } while(0)
@@ -259,6 +262,8 @@ void CRT::destroy()
         delete pSurface;
         pSurface = nullptr;
     }
+
+    g_vkDescriptorEpoch.fetch_add(1, std::memory_order_relaxed);
 }
 
 void CRT::reset_begin()

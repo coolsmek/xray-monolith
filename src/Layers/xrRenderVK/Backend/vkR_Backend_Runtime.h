@@ -111,7 +111,7 @@ struct VkRecordContext {
     
     // Stats accumulators
     u64 stat_calls = 0, stat_verts = 0, stat_polys = 0, stat_vs = 0, stat_ps = 0;
-    u32 s_sets_built = 0, s_sets_reused = 0, s_binds = 0;
+    u32 s_sets_built = 0, s_sets_reused = 0, s_sets_persistent_hit = 0, s_binds = 0;
     R_statistics stat_r;
 };
 
@@ -926,11 +926,18 @@ IC void vk_FlushDescriptors(VkCommandBuffer cmd)
         set = ctx->s_lastBoundSet;
         ctx->s_sets_reused++;
     } else {
+        set = DescriptorManager.FindPersistentSet(hash);
+        if (set != VK_NULL_HANDLE) {
+            ctx->s_sets_persistent_hit++;
+        } else {
         set = DescriptorManager.FindCachedSet(hash);
         if (set != VK_NULL_HANDLE) {
             ctx->s_sets_reused++;
         } else {
-            set = DescriptorManager.AllocateDescriptorSet(PipelineCache.GetLastBoundSetLayout(0, ctx));
+            set = DescriptorManager.AllocatePersistentDescriptorSet(PipelineCache.GetLastBoundSetLayout(0, ctx));
+            bool builtPersistent = (set != VK_NULL_HANDLE);
+            if (set == VK_NULL_HANDLE)
+                set = DescriptorManager.AllocateDescriptorSet(PipelineCache.GetLastBoundSetLayout(0, ctx));
             if (set != VK_NULL_HANDLE) {
                 static u32 s_dbg = 0;
                 if (s_dbg < 15) {
@@ -1013,7 +1020,10 @@ IC void vk_FlushDescriptors(VkCommandBuffer cmd)
                 if (!writes.empty()) {
                     vkUpdateDescriptorSets(HW.m_vkDevice, (uint32_t)writes.size(), writes.begin(), 0, nullptr);
                 }
-                DescriptorManager.InsertCachedSet(hash, set);
+                if (builtPersistent)
+                    DescriptorManager.InsertPersistentSet(hash, set);
+                else
+                    DescriptorManager.InsertCachedSet(hash, set);
                 ctx->s_sets_built++;
             } else {
                 static bool s_logged = false;
@@ -1022,6 +1032,7 @@ IC void vk_FlushDescriptors(VkCommandBuffer cmd)
                     s_logged = true;
                 }
             }
+        }
         }
     }
 
