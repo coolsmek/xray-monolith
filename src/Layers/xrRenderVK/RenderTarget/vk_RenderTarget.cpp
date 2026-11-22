@@ -9,6 +9,8 @@
 #include "../blender_light_mask.h"
 #include "../../xrRender/dxRenderDeviceRender.h"
 #include "../Resources/vk_Texture.h"
+#include "../blender_gamma_correct.h"
+#include "../../xrRender/xrRender_console.h" // ps_r2_img_exposure / ps_r2_img_gamma / ps_r2_img_saturation
 extern ENGINE_API float psHUD_FOV;
 
 VkSampler g_smp_nofilter = VK_NULL_HANDLE;
@@ -75,6 +77,7 @@ CRenderTarget::CRenderTarget()
 
     rt_Generic_0.create("rt_Generic_0",  dwWidth, dwHeight, D3DFMT_A8R8G8B8);
     rt_Generic_1.create("rt_Generic_1",  dwWidth, dwHeight, D3DFMT_A8R8G8B8);
+    rt_GammaScratch.create("$user$gamma_scratch", dwWidth, dwHeight, D3DFMT_A8R8G8B8); // NEW
     rt_ui_pda.create(r2_RT_ui, dwWidth, dwHeight, D3DFMT_A8R8G8B8);
     rt_secondVP.create("rt_secondVP", dwWidth, dwHeight, D3DFMT_A8R8G8B8);
 
@@ -124,6 +127,11 @@ CRenderTarget::CRenderTarget()
         CBlender_combine b_combine;
         s_combine.create(&b_combine, "r2\\combine");
     }
+    Msg("* [RT] creating s_gamma_correct shader");
+    {
+        CBlender_gamma_correct b_gamma_correct;
+        s_gamma_correct.create(&b_gamma_correct, "r2\\gamma_correct");
+    }
     Msg("* [RT] s_combine created, creating s_accum_direct");
     {
         CBlender_accum_direct b_accum_direct;
@@ -149,6 +157,7 @@ CRenderTarget::~CRenderTarget()
     rt_Accumulator.destroy();
     rt_Generic_0.destroy();
     rt_Generic_1.destroy();
+    rt_GammaScratch.destroy();
     rt_ui_pda.destroy();
     rt_secondVP.destroy();
     rt_smap_surf.destroy();
@@ -517,11 +526,23 @@ void CRenderTarget::phase_combine(VkCommandBuffer cmd, VkImage swapchainImage, V
             _max(envdesc.ambient.x * 2.f, minamb),
             _max(envdesc.ambient.y * 2.f, minamb),
             _max(envdesc.ambient.z * 2.f, minamb), 0.f);
+        // Matches DX11's r3_rendertarget_phase_combine.cpp — was missing entirely in
+        // the VK port, causing ambient/fill lighting to be under-scaled vs DX11.
+        const float ambScale = ps_r2_sun_lumscale_amb + g_pGamePersistent->nv_shader_data.lum_factor;
+        ambclr.mul(ambScale);
+
         envclr.set(
             envdesc.hemi_color.x * 2.f + EPS,
             envdesc.hemi_color.y * 2.f + EPS,
             envdesc.hemi_color.z * 2.f + EPS,
             envdesc.weight);
+        // Matches DX11's r3_rendertarget_phase_combine.cpp — was missing entirely in
+        // the VK port. Even at the default ps_r2_sun_lumscale_hemi=1.0, this is an
+        // unconditional extra 2x on hemisphere/ambient environment lighting.
+        envclr.x *= 2.f * ps_r2_sun_lumscale_hemi;
+        envclr.y *= 2.f * ps_r2_sun_lumscale_hemi;
+        envclr.z *= 2.f * ps_r2_sun_lumscale_hemi;
+
         fogclr.set(envdesc.fog_color.x, envdesc.fog_color.y, envdesc.fog_color.z, 0.f);
 
         light* fuckingsun = (light*)RImplementation.Lights.sun_adapted._get();
@@ -567,7 +588,11 @@ void CRenderTarget::phase_combine(VkCommandBuffer cmd, VkImage swapchainImage, V
     RCache.set_c("L_ambient",      ambclr);
     RCache.set_c("Ldynamic_color", sunclr);
     RCache.set_c("Ldynamic_dir",   sundir);
-    // RCache.set_c("env_color",      envclr); // Now handled by binder_env_color
+    // Send env_color directly (matches DX11's r3_rendertarget_phase_combine.cpp).
+    // The shared binder_env_color (Blender_Recorder_StandartBinding.cpp) independently
+    // reimplements this formula but is missing the *2*ps_r2_sun_lumscale_hemi factor —
+    // do not rely on it here; this explicit set_c must be the authoritative source.
+    RCache.set_c("env_color",      envclr);
     RCache.set_c("fog_color",      fogclr);
 
     /* Now handled by binder_pos_decompression_params
@@ -1259,4 +1284,131 @@ void vk_EnsureRenderPassActive(VkCommandBuffer cmd)
         // the hardware rasterizer will paint both sides of every single UI quad!
         vkCmdSetCullMode(cmd, VK_CULL_MODE_NONE);
     }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// phase_gamma_correct — snapshot swapchain → rt_GammaScratch, apply:
+//   (1) menu-driven tonemap correction (r__exposure/r__gamma/r__saturation), and
+//   (2) console-only hardware-ramp correction (rs_c_gamma/brightness/contrast)
+// via fullscreen quad → rt_Generic_0, blit back to swapchain. Mirrors DX11's
+// combine_2 img_corrections() + IDXGIOutput::SetGammaControl, since Vulkan has
+// neither a tonemap-combine stage nor a hardware gamma ramp. Must run AFTER
+// world+UI have composited into the swapchain image, and BEFORE the
+// PRESENT_SRC_KHR transition.
+// ─────────────────────────────────────────────────────────────────────────────
+void CRenderTarget::phase_gamma_correct(VkCommandBuffer cmd, VkImage swapchainImage)
+{
+    // Skip entirely at neutral settings — matches DX11 ramp's identity behavior
+    // and avoids the extra blit+draw cost for players who never touch the sliders.
+    const float kEps = 0.001f;
+    const bool rampNeutral = fabsf(m_fGamma - 1.f) < kEps && fabsf(m_fBrightness - 1.f) < kEps && fabsf(m_fContrast - 1.f) < kEps;
+    const bool tonemapNeutral = fabsf(ps_r2_img_exposure - 1.f) < kEps && fabsf(ps_r2_img_gamma - 1.f) < kEps && fabsf(ps_r2_img_saturation - 1.f) < kEps;
+    if (rampNeutral && tonemapNeutral)
+        return;
+
+    if (!s_gamma_correct || !rt_GammaScratch || !rt_GammaScratch->pRT) return;
+
+    vk_ScopedPass pass(cmd, "Gamma/Brightness/Contrast Correction", vk_colors::PostProcess);
+
+    // ── 1. Snapshot current swapchain content → rt_GammaScratch ─────────────
+    VkImage scratchImage = rt_GammaScratch->pRT->image;
+
+    vk_TransitionImageLayout(cmd, swapchainImage, VK_IMAGE_ASPECT_COLOR_BIT,
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+
+    vk_TransitionImageLayout(cmd, scratchImage, VK_IMAGE_ASPECT_COLOR_BIT,
+        rt_GammaScratch->pRT->currentLayout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+
+    VkImageCopy region{};
+    region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    region.srcSubresource.layerCount = 1;
+    region.dstSubresource = region.srcSubresource;
+    region.extent = { dwWidth, dwHeight, 1 };
+    vkCmdCopyImage(cmd,
+        swapchainImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        scratchImage,   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        1, &region);
+
+    vk_TransitionImageLayout(cmd, scratchImage, VK_IMAGE_ASPECT_COLOR_BIT,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+        VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+    rt_GammaScratch->pRT->currentLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+    vk_TransitionImageLayout(cmd, swapchainImage, VK_IMAGE_ASPECT_COLOR_BIT,
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+        VK_ACCESS_2_TRANSFER_READ_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+
+    // ── 2. Draw fullscreen quad, sampling rt_GammaScratch, into rt_Generic_0 ─
+    if (rt_Generic_0 && rt_Generic_0->pRT) rt_Generic_0->pRT->currentLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    u_setrt(rt_Generic_0, ref_rt(), ref_rt(), &pZB);
+    RCache.set_RT(rt_Generic_0 ? rt_Generic_0->pRT : nullptr, 0);
+    RCache.set_ZB(&pZB);
+    RCache.set_CullMode(CULL_NONE);
+    RCache.set_Stencil(FALSE);
+    RCache.set_ColorWriteEnable();
+
+    u32 Offset;
+    float _w = float(dwWidth);
+    float _h = float(dwHeight);
+    FVF::TL* pv = (FVF::TL*)RCache.Vertex.Lock(4, g_combine->vb_stride, Offset);
+    pv->set(0.f, 0.f,  0.f, 1.f, 0, 0.f, 0.f); pv++; // top-left     -> tc0 (0,0)
+    pv->set(0.f, _h,   0.f, 1.f, 0, 0.f, 1.f); pv++; // bottom-left  -> tc0 (0,1)
+    pv->set(_w,  0.f,  0.f, 1.f, 0, 1.f, 0.f); pv++; // top-right    -> tc0 (1,0)
+    pv->set(_w,  _h,   0.f, 1.f, 0, 1.f, 1.f); pv++; // bottom-right -> tc0 (1,1)
+    RCache.Vertex.Unlock(4, g_combine->vb_stride);
+
+    RCache.set_Element(s_gamma_correct->E[0]);
+    RCache.set_Geometry(g_combine);
+    Fvector4 params;
+    params.set(m_fGamma, m_fBrightness, m_fContrast, 0.f);
+    RCache.set_c("gamma_correct_params", params);
+
+    Fvector4 imgParams;
+    imgParams.set(ps_r2_img_exposure, ps_r2_img_gamma, ps_r2_img_saturation, 0.f);
+    RCache.set_c("img_corrections_params", imgParams);
+    RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
+
+    if (m_bRenderingPassActive)
+    {
+        vkCmdEndRendering(cmd);
+        m_bRenderingPassActive = false;
+    }
+    RCache.set_RT(nullptr, 0);
+
+    // ── 3. Blit rt_Generic_0 → swapchain (identical idiom to phase_combine) ──
+    VkImage srcImage = rt_Generic_0->pRT->image;
+
+    vk_TransitionImageLayout(cmd, srcImage, VK_IMAGE_ASPECT_COLOR_BIT,
+        rt_Generic_0->pRT->currentLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    rt_Generic_0->pRT->currentLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+
+    vk_TransitionImageLayout(cmd, swapchainImage, VK_IMAGE_ASPECT_COLOR_BIT,
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+
+    VkImageBlit region2{};
+    region2.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    region2.srcSubresource.layerCount = 1;
+    region2.srcOffsets[1] = { (int32_t)dwWidth, (int32_t)dwHeight, 1 };
+    region2.dstSubresource = region2.srcSubresource;
+    region2.dstOffsets[1] = { (int32_t)HW.m_vkSCExtent.width, (int32_t)HW.m_vkSCExtent.height, 1 };
+    vkCmdBlitImage(cmd,
+        srcImage,       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        swapchainImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        1, &region2, VK_FILTER_LINEAR);
+
+    // Leave swapchain in COLOR_ATTACHMENT_OPTIMAL — End() transitions to PRESENT_SRC_KHR next.
+    vk_TransitionImageLayout(cmd, swapchainImage, VK_IMAGE_ASPECT_COLOR_BIT,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+        VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
 }

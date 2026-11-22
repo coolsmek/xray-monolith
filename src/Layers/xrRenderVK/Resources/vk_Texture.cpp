@@ -76,24 +76,24 @@ static VkFormat DxgiFormatToVk(uint32_t dxgi)
 {
     switch (dxgi)
     {
-    case DXGI_FORMAT_BC1_UNORM:
-    case DXGI_FORMAT_BC1_UNORM_SRGB:      return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
-    case DXGI_FORMAT_BC2_UNORM:
-    case DXGI_FORMAT_BC2_UNORM_SRGB:      return VK_FORMAT_BC2_UNORM_BLOCK;
-    case DXGI_FORMAT_BC3_UNORM:
-    case DXGI_FORMAT_BC3_UNORM_SRGB:      return VK_FORMAT_BC3_UNORM_BLOCK;
+    case DXGI_FORMAT_BC1_UNORM:           return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+    case DXGI_FORMAT_BC1_UNORM_SRGB:      return VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
+    case DXGI_FORMAT_BC2_UNORM:           return VK_FORMAT_BC2_UNORM_BLOCK;
+    case DXGI_FORMAT_BC2_UNORM_SRGB:      return VK_FORMAT_BC2_SRGB_BLOCK;
+    case DXGI_FORMAT_BC3_UNORM:           return VK_FORMAT_BC3_UNORM_BLOCK;
+    case DXGI_FORMAT_BC3_UNORM_SRGB:      return VK_FORMAT_BC3_SRGB_BLOCK;
     case DXGI_FORMAT_BC4_UNORM:           return VK_FORMAT_BC4_UNORM_BLOCK;
     case DXGI_FORMAT_BC4_SNORM:           return VK_FORMAT_BC4_SNORM_BLOCK;
     case DXGI_FORMAT_BC5_UNORM:           return VK_FORMAT_BC5_UNORM_BLOCK;
     case DXGI_FORMAT_BC5_SNORM:           return VK_FORMAT_BC5_SNORM_BLOCK;
     case DXGI_FORMAT_BC6H_UF16:           return VK_FORMAT_BC6H_UFLOAT_BLOCK;
     case DXGI_FORMAT_BC6H_SF16:           return VK_FORMAT_BC6H_SFLOAT_BLOCK;
-    case DXGI_FORMAT_BC7_UNORM:
-    case DXGI_FORMAT_BC7_UNORM_SRGB:      return VK_FORMAT_BC7_UNORM_BLOCK;
-    case DXGI_FORMAT_R8G8B8A8_UNORM:
-    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: return VK_FORMAT_R8G8B8A8_UNORM;
-    case DXGI_FORMAT_B8G8R8A8_UNORM:
-    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: return VK_FORMAT_B8G8R8A8_UNORM;
+    case DXGI_FORMAT_BC7_UNORM:           return VK_FORMAT_BC7_UNORM_BLOCK;
+    case DXGI_FORMAT_BC7_UNORM_SRGB:      return VK_FORMAT_BC7_SRGB_BLOCK;
+    case DXGI_FORMAT_R8G8B8A8_UNORM:      return VK_FORMAT_R8G8B8A8_UNORM;
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: return VK_FORMAT_R8G8B8A8_SRGB;
+    case DXGI_FORMAT_B8G8R8A8_UNORM:      return VK_FORMAT_B8G8R8A8_UNORM;
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: return VK_FORMAT_B8G8R8A8_SRGB;
     case DXGI_FORMAT_R8_UNORM:            return VK_FORMAT_R8_UNORM;
     case DXGI_FORMAT_R8G8_UNORM:          return VK_FORMAT_R8G8_UNORM;
     case DXGI_FORMAT_R16G16B16A16_FLOAT:  return VK_FORMAT_R16G16B16A16_SFLOAT;
@@ -194,21 +194,26 @@ static VkFormat GetVkFormatFromDDS(const DDS_PIXELFORMAT& pf,
 static bool IsBlockCompressed(VkFormat fmt)
 {
     return fmt == VK_FORMAT_BC1_RGBA_UNORM_BLOCK
+        || fmt == VK_FORMAT_BC1_RGBA_SRGB_BLOCK
         || fmt == VK_FORMAT_BC2_UNORM_BLOCK
+        || fmt == VK_FORMAT_BC2_SRGB_BLOCK
         || fmt == VK_FORMAT_BC3_UNORM_BLOCK
+        || fmt == VK_FORMAT_BC3_SRGB_BLOCK
         || fmt == VK_FORMAT_BC4_UNORM_BLOCK
         || fmt == VK_FORMAT_BC4_SNORM_BLOCK
         || fmt == VK_FORMAT_BC5_UNORM_BLOCK
         || fmt == VK_FORMAT_BC5_SNORM_BLOCK
         || fmt == VK_FORMAT_BC6H_UFLOAT_BLOCK
         || fmt == VK_FORMAT_BC6H_SFLOAT_BLOCK
-        || fmt == VK_FORMAT_BC7_UNORM_BLOCK;
+        || fmt == VK_FORMAT_BC7_UNORM_BLOCK
+        || fmt == VK_FORMAT_BC7_SRGB_BLOCK;
 }
 
 static uint32_t BlockSize(VkFormat fmt)
 {
-    // BC1 and BC4 = 8 bytes per 4×4 block; all others = 16 bytes
+    // BC1 (and BC1-sRGB) and BC4 = 8 bytes per 4×4 block; all others = 16 bytes
     if (fmt == VK_FORMAT_BC1_RGBA_UNORM_BLOCK
+     || fmt == VK_FORMAT_BC1_RGBA_SRGB_BLOCK
      || fmt == VK_FORMAT_BC4_UNORM_BLOCK
      || fmt == VK_FORMAT_BC4_SNORM_BLOCK)
         return 8;

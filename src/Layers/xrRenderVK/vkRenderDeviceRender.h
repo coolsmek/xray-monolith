@@ -25,11 +25,13 @@ public:
 
     void Copy(IRenderDeviceRender& _in) override {}
 
-    // ── Gamma — no hardware gamma ramp in Vulkan; display calibration is OS/WSI ──
-    void setGamma(float)      override {}
-    void setBrightness(float) override {}
-    void setContrast(float)   override {}
-    void updateGamma()        override {}
+    // ── Gamma/Brightness/Contrast — no hardware gamma ramp in Vulkan for windowed
+    // present; applied instead as a final full-screen post-process pass
+    // (CRenderTarget::phase_gamma_correct), stored on the active render target. ──
+    void setGamma(float fGamma) override;
+    void setBrightness(float fBrightness) override;
+    void setContrast(float fContrast) override;
+    void updateGamma() override;
 
     // ── Device lifetime ───────────────────────────────────────────────────────────
     // Create: calls HW.CreateDevice(hWnd), retrieves swapchain dimensions, allocates

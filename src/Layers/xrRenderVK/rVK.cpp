@@ -1016,6 +1016,12 @@ void CRender::Render()
         const uint32_t imageIndex = HW.m_vkCurrentImageIndex;
         Target->phase_combine(cmd, HW.m_vkSCImages[imageIndex], HW.m_vkSCImageViews[imageIndex]);
     }
+    // Gamma/exposure/saturation correction must run on the scene-only swapchain
+    // content, BEFORE UI is drawn on top — mirrors DX11's combine_2 img_corrections()
+    // running pre-UI. Moved out of End() (which runs post-UI).
+    if (Target)
+        Target->phase_gamma_correct(cmd, HW.m_vkSCImages[HW.m_vkCurrentImageIndex]);
+
     if (rperf) msCombine = tPass.GetElapsed_sec()*1000.f;
 
     if (rperf)

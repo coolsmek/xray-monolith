@@ -232,6 +232,26 @@ void vkRenderDeviceRender::OnAssetsChanged()
     }
 }
 
+// ── Gamma/Brightness/Contrast ────────────────────────────────────────────────
+void vkRenderDeviceRender::setGamma(float fGamma)
+{
+    CRender* render = (CRender*)::Render;
+    if (render && render->Target) render->Target->m_fGamma = fGamma;
+}
+void vkRenderDeviceRender::setBrightness(float fBrightness)
+{
+    CRender* render = (CRender*)::Render;
+    if (render && render->Target) render->Target->m_fBrightness = fBrightness;
+}
+void vkRenderDeviceRender::setContrast(float fContrast)
+{
+    CRender* render = (CRender*)::Render;
+    if (render && render->Target) render->Target->m_fContrast = fContrast;
+}
+void vkRenderDeviceRender::updateGamma()
+{
+}
+
 // ── Per-frame hooks ───────────────────────────────────────────────────────────
 
 void vkRenderDeviceRender::Begin()
@@ -424,6 +444,8 @@ void vkRenderDeviceRender::End()
         vkCmdEndRendering(cmd);
         render->Target->m_bRenderingPassActive = false;
     }
+
+    // Removed gamma correction from here; it now runs in rVK.cpp before UI.
 
     RCache.OnFrameEnd();
 

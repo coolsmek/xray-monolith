@@ -20,6 +20,7 @@ public:
     ref_rt rt_Accumulator; // (r,g,b,specular)
     ref_rt rt_Generic_0;   // post-process, intermediate
     ref_rt rt_Generic_1;   // post-process, intermediate
+    ref_rt rt_GammaScratch; // NEW: snapshot of composited swapchain image, input to gamma-correct pass
     ref_rt rt_ui_pda;
     ref_rt rt_secondVP;
 
@@ -75,6 +76,14 @@ public:
     void phase_scene_end();
     // Blit rt_Color to the provided swapchain image and transition to PRESENT_SRC.
     void phase_combine(VkCommandBuffer cmd, VkImage swapchainImage, VkImageView swapchainView);
+
+    // ── Gamma / Brightness / Contrast (software post-process; VK has no hw gamma ramp) ──
+    ref_shader s_gamma_correct;
+    float      m_fGamma      = 1.f;
+    float      m_fBrightness = 1.f;
+    float      m_fContrast   = 1.f;
+
+    void phase_gamma_correct(VkCommandBuffer cmd, VkImage swapchainImage);
 
     // ── u_setrt ───────────────────────────────────────────────────────────
     void u_setrt(const ref_rt& _1, const ref_rt& _2, const ref_rt& _3, ID3DDepthStencilView* zb, VkRenderingFlags flags = 0);

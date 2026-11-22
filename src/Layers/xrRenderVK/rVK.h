@@ -253,7 +253,7 @@ public:
 
     // ── Remaining pure-virtual stubs (fill in as systems are implemented) ─
     virtual GenerationLevel get_generation()                            { return GENERATION_R2; }
-    virtual bool is_sun_static()                                        { return true; }
+    virtual bool is_sun_static()                                        { return o.sunstatic; }
     virtual DWORD get_dx_level()                                        { return 0x000B0000; }
     virtual void create();
     virtual void destroy();

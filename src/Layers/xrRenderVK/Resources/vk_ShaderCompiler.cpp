@@ -268,7 +268,7 @@ std::vector<uint32_t> vk_CompileHlslToSpirv(
     }
 
     // ── Compile via shaderc ───────────────────────────────────────────────────
-    Msg("* [VK Shader] Compiling HLSL→SPIR-V: '%s' [%s!%s]", shaderName, stageName, entryPoint);
+    Msg("* [VK Shader] Compiling HLSL->SPIR-V: '%s' [%s!%s]", shaderName, stageName, entryPoint);
 
     // Reuse a single compiler instance across calls (shaderc_compiler_t is thread-safe)
     static shaderc_compiler_t s_compiler = nullptr;

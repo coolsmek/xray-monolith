@@ -552,6 +552,7 @@ xcopy /Y /D "$(VULKAN_SDK)\Bin\shaderc_shared.dll" "$(xrGameDir)bin_dbg\$(Platfo
     <ClInclude Include="blender_bloom_build.h" />
     <ClInclude Include="blender_blur.h" />
     <ClInclude Include="blender_combine.h" />
+    <ClInclude Include="blender_gamma_correct.h" />
     <ClInclude Include="blender_deffer_aref.h" />
     <ClInclude Include="blender_deffer_flat.h" />
     <ClInclude Include="blender_deffer_model.h" />
@@ -790,6 +791,7 @@ xcopy /Y /D "$(VULKAN_SDK)\Bin\shaderc_shared.dll" "$(xrGameDir)bin_dbg\$(Platfo
     <ClCompile Include="blender_bloom_build.cpp" />
     <ClCompile Include="blender_blur.cpp" />
     <ClCompile Include="blender_combine.cpp" />
+    <ClCompile Include="blender_gamma_correct.cpp" />
     <ClCompile Include="blender_deffer_aref.cpp" />
     <ClCompile Include="blender_deffer_flat.cpp" />
     <ClCompile Include="blender_deffer_model.cpp" />

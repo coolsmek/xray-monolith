@@ -1,0 +1,45 @@
+#include "common.h"
+
+uniform float4 gamma_correct_params;   // x=gamma, y=brightness, z=contrast, w=unused (hardware-ramp system: rs_c_gamma/brightness/contrast)
+uniform float4 img_corrections_params; // x=exposure, y=gamma, z=saturation, w=unused (menu-driven tonemap system: r__exposure/r__gamma/r__saturation)
+
+float3 ApplyGammaCurve(float3 x, float invGamma, float B, float C)
+{
+    return (C + 0.5) * pow(saturate(x), invGamma.xxx) + (B - 0.5) * 0.5 - C * 0.5 + 0.25;
+}
+
+// Mirrors DX11's img_corrections() in gamedata\shaders\r3\img_corrections.h exactly
+// (color-grading / pp_img_cg term intentionally omitted — out of scope for this pass).
+float3 ApplyImgCorrections(float3 img, float exposure, float invGamma, float saturation)
+{
+    // exposure
+    img.xyz *= exposure;
+
+    // saturation
+    float lum = dot(img.xyz, LUMINANCE_VECTOR);
+    img.xyz = lerp(img.xyz, lum.xxx, 1.0 - saturation);
+
+    // gamma
+    img.xyz = pow(max(img.xyz, 0.0.xxx), invGamma.xxx);
+
+    return img.xyz;
+}
+
+float4 main(p_screen I) : SV_Target
+{
+    float3 image = s_base.Sample(smp_rtlinear, I.tc0).rgb;
+
+    // ── Stage 1: menu-driven tonemap correction (exposure/gamma/saturation) ──
+    float exposure    = clamp(img_corrections_params.x, 0.5, 4.0);
+    float invTMGamma  = 1.0 / clamp(img_corrections_params.y, 0.5, 2.2);
+    float saturation  = clamp(img_corrections_params.z, 0.0, 2.0);
+    image = ApplyImgCorrections(image, exposure, invTMGamma, saturation);
+
+    // ── Stage 2: console-only hardware-ramp correction (gamma/brightness/contrast) ──
+    float invGamma = 1.0 / clamp(gamma_correct_params.x, 0.3, 3.0);
+    float B = clamp(gamma_correct_params.y, 0.3, 3.0) * 0.5;
+    float C = clamp(gamma_correct_params.z, 0.3, 3.0) * 0.5;
+    image = ApplyGammaCurve(image, invGamma, B, C);
+
+    return float4(saturate(image), 1.0);
+}
