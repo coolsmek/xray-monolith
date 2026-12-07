@@ -23,6 +23,14 @@ public:
     ref_rt rt_GammaScratch; // NEW: snapshot of composited swapchain image, input to gamma-correct pass
     ref_rt rt_ui_pda;
     ref_rt rt_secondVP;
+    ref_rt rt_Bloom_1;     // 256x256 bloom/luminance source
+    ref_rt rt_LUM_64;      // 64x64 luminance downsample
+    ref_rt rt_LUM_8;       // 8x8 luminance downsample
+    ref_rt rt_LUM_pool[2]; // 1x1xFP32 ping-pong exposure results
+
+    // Luminance texture aliases ($user$tonemap_src / $user$tonemap)
+    ref_texture t_LUM_src;
+    ref_texture t_LUM_dest;
 
     // smap
     ref_rt rt_smap_surf;
@@ -52,6 +60,16 @@ public:
     // ── Combine pass resources ────────────────────────────────────────────
     ref_shader  s_combine;  // blender_combine element 0 = combine_1.vs + combine_1_nomsaa.ps
     ref_geom    g_combine;  // FVF::TL fullscreen quad (RCache dynamic VB + QuadIB)
+    ref_geom    g_combine_cuboid; // 3D cascade frustum cuboid (POSITION0 float4)
+
+    // ── Luminance / tonemap resources ─────────────────────────────────────
+    ref_shader  s_bloom;
+    ref_shader  s_luminance;
+    ref_geom    g_bloom_build;
+    ref_geom    g_bloom_filter;
+    float       f_bloom_factor;
+    float       f_luminance_adapt;
+    bool        m_bLumPoolInitialized;
 
     // ── Accumulation pass resources ────────────────────────────────────────
     ref_shader  s_accum_direct;
@@ -74,6 +92,8 @@ public:
     void phase_scene_begin(VkRenderingFlags flags = 0);
     // End G-Buffer pass; transition rt_Position/Normal/Color → SHADER_READ_ONLY.
     void phase_scene_end();
+    // Compute 1x1 dynamic eye-adaptation exposure into rt_LUM_pool[1] and swap pool.
+    void phase_luminance_vk(VkCommandBuffer cmd);
     // Blit rt_Color to the provided swapchain image and transition to PRESENT_SRC.
     void phase_combine(VkCommandBuffer cmd, VkImage swapchainImage, VkImageView swapchainView);
 
@@ -112,6 +132,7 @@ public:
     void accum_direct_finalize();
 
     void draw_volume(class light* /*L*/)                            {}
+    void u_compute_texgen_screen(Fmatrix& m_Texgen);
     bool need_to_render_sunshafts()                                 { return false; }
 
     // Virtual stub overrides from IRender_Target

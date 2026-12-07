@@ -50,7 +50,7 @@ void _VertexStream::Destroy()
 
 void _VertexStream::Flush()
 {
-	mPosition = mFrameBase + mFrameRegionSize;
+    mPosition = mSize; // force WRITE_DISCARD on next Lock (VK has its own Flush)
 }
 
 void* _VertexStream::Lock(u32 vl_Count, u32 Stride, u32& vOffset)
@@ -214,7 +214,7 @@ void _IndexStream::Destroy()
 
 void _IndexStream::Flush()
 {
-	mPosition = mFrameBase + mFrameRegionSize;
+    mPosition = mSize;
 }
 
 u16* _IndexStream::Lock(u32 Count, u32& vOffset)

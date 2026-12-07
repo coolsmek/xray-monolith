@@ -577,6 +577,25 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
     R_CHK(device->QueryInterface(&pDevice));
     R_CHK(context->QueryInterface(&pContext));
 
+    // Texture streaming loads run on background PPL tasks (textures_load_tasks) and
+    // call into the immediate context (Map/Unmap, CreateTexture*FromMemory helpers)
+    // while the main thread simultaneously issues Draw/Set* calls on that same
+    // immediate context. ID3D11DeviceContext is not thread-safe by default, so
+    // without this the driver can race and produce intermittent corrupted/glitched
+    // texture reads (seen both during level loads and texture streaming while
+    // walking around). This asks the driver to guard the immediate context's calls
+    // with an internal critical section. Capture tools such as RenderDoc wrap the
+    // context with their own synchronization, which is why the corruption would
+    // mysteriously vanish while recording a capture.
+    {
+        ID3D11Multithread* multithread = nullptr;
+        if (SUCCEEDED(pContext->QueryInterface(IID_PPV_ARGS(&multithread))))
+        {
+            multithread->SetMultithreadProtected(TRUE);
+            _RELEASE(multithread);
+        }
+    }
+
     _RELEASE(device);
     _RELEASE(context);
 

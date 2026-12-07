@@ -571,12 +571,21 @@ static uint32_t FindReflectionLocation(const std::vector<vk_ShaderReflectionInpu
         case 5:  // TEXCOORD — usageIndex selects which set.
             //   idx 0: static "tc", UI "Tex0", combine jitter "tcJ", generic "tc0"/"uv"
             //   idx 1: static lightmap "lmh", UI "Tex1", skinned bone "ind"
+            //   idx 2..7: multi-tap postprocess quads (v_build Tex0..3, v_filter Tex0..7)
             if (usageIndex == 0)
+            {
                 fieldNames = {"tc", "Tex0", "tcJ", "tc0", "uv"};
+            }
             else if (usageIndex == 1)
+            {
                 fieldNames = {"lmh", "Tex1", "lm", "ind", "tc1"};
-            else
-                fieldNames = {"tc", "Tex0", "uv"};
+            }
+            else if (usageIndex <= 7)
+            {
+                static const char* const kTexNames[8] = {"Tex0", "Tex1", "Tex2", "Tex3", "Tex4", "Tex5", "Tex6", "Tex7"};
+                static const char* const kTcNames[8]  = {"tc0",  "tc1",  "tc2",  "tc3",  "tc4",  "tc5",  "tc6",  "tc7"};
+                fieldNames = {kTexNames[usageIndex], kTcNames[usageIndex]};
+            }
             break;
         case 10: // COLOR
             fieldNames = {"Color", "col"};

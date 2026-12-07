@@ -615,6 +615,11 @@ void CResourceManager::_DeleteTexture(const CTexture* T)
 {
 	// DBG_VerifyTextures	();
 
+	// If a background Load() for this (or another) texture is still queued/running,
+	// it may capture a raw CTexture* by value. Wait for the queue to drain before
+	// freeing anything so a queued task never touches a deleted texture.
+	textures_load_tasks.wait();
+
 	if (0 == (T->dwFlags & xr_resource_flagged::RF_REGISTERED)) return;
 	xrCriticalSectionGuard guard(creationGuard);
 	LPSTR N = LPSTR(*T->cName);

@@ -992,10 +992,13 @@ void CRender::Render()
         
         Fcolor sun_color = ((light*)Lights.sun_adapted._get())->color;
         BOOL bSUN = ps_r2_ls_flags.test(R2FLAG_SUN) && (u_diffuse2s(sun_color.r, sun_color.g, sun_color.b)>EPS);
+        if (o.sunstatic) bSUN = FALSE;
         
         if (bSUN)
         {
+            RImplementation.stats.l_visible++;
             render_sun_cascades();            // real cascades: smap render + accumulation
+            Target->increment_light_marker(); // advance dwLightMarkerID past sun mask
             Target->accum_direct_finalize();  // close pass, accumulator -> SHADER_READ_ONLY
         }
         else

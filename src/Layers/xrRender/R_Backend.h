@@ -358,10 +358,11 @@ public:
 	IC void set_Shader(Shader* S, u32 pass = 0);
 	IC void set_Shader(ref_shader& S, u32 pass = 0) { set_Shader(&*S, pass); }
 
-	ICF void set_States(ID3DState* _state);
 #ifdef USE_VK
+	void set_States(ID3DState* _state);
 	void set_States(ref_state& _state);
 #else
+	ICF void set_States(ID3DState* _state);
 	ICF void set_States(ref_state& _state) { set_States(_state->state); }
 #endif
 

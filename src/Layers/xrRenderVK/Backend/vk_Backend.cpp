@@ -104,157 +104,176 @@ void CBackend::SetIndexStream(VkBuffer buffer, VkDeviceSize offset, VkIndexType 
     m_ctx->m_boundIndexType   = indexType;
 }
 
-void CBackend::set_States(ref_state& _state)
+ID3DState* ID3DState::Create(const SimulatorStates& state_code)
 {
-    // Extract the SimulatorStates configured by the shader pass (blender)
-    const auto& states = _state->state_code.GetStates();
-    
-    BOOL bStencilEnable = m_ctx->stencil_enable;
-        u32  stencilFunc = m_ctx->stencil_func;
-        u32  stencilRef = m_ctx->stencil_ref;
-        u32  stencilMask = m_ctx->stencil_mask;
-        u32  stencilWriteMask = m_ctx->stencil_writemask;
-        u32  stencilFail = m_ctx->stencil_fail;
-        u32  stencilPass = m_ctx->stencil_pass;
-        u32  stencilZFail = m_ctx->stencil_zfail;
-        
-        BOOL bUpdateStencil = FALSE;
+    ID3DState* out = xr_new<ID3DState>();
+    const auto& states = state_code.GetStates();
 
-        // Alpha blend state tracking
-        BOOL bBlendEnable = m_ctx->blend_enable;
-        u32 blendSrc = m_ctx->blend_src;
-        u32 blendDst = m_ctx->blend_dst;
-        u32 blendOp = m_ctx->blend_op;
-        u32 blendSrcAlpha = m_ctx->blend_src_alpha;
-        u32 blendDstAlpha = m_ctx->blend_dst_alpha;
-        u32 blendOpAlpha = m_ctx->blend_op_alpha;
-        BOOL bUpdateBlend = FALSE;
-
-        for (const auto& S : states)
+    for (const auto& S : states)
+    {
+        if (S.type != 0) continue; // RenderState only
+        switch (S.v1)
         {
-            if (S.type == 0) // RenderState
+        case D3DRS_ZENABLE:
+            out->z_enable = S.v2 ? TRUE : FALSE;
+            out->flags |= F_ZENABLE;
+            break;
+        case D3DRS_ZWRITEENABLE:
+            out->z_write_enable = S.v2 ? TRUE : FALSE;
+            out->flags |= F_ZWRITE;
+            break;
+        case D3DRS_ZFUNC:
+            out->z_func = S.v2;
+            out->flags |= F_ZFUNC;
+            break;
+        case D3DRS_COLORWRITEENABLE:
+            out->colorwrite_mask = S.v2;
+            out->flags |= F_COLORWRITE;
+            break;
+        case D3DRS_ALPHATESTENABLE:
+            if (!S.v2)
             {
-                switch (S.v1)
-                {
-                case D3DRS_ZENABLE:
-                    set_Z(S.v2 ? TRUE : FALSE);
-                    break;
-                case D3DRS_ZWRITEENABLE:
-                    set_ZWrite(S.v2 ? TRUE : FALSE);
-                    break;
-                case D3DRS_ZFUNC:
-                    set_ZFunc(S.v2);
-                    break;
-                case D3DRS_COLORWRITEENABLE:
-                    set_ColorWriteEnable(S.v2);
-                    break;
-                case D3DRS_ALPHATESTENABLE:
-                    // In Vulkan (like DX10/11), alpha test is handled in the shader via `clip(tex.a - aref)`.
-                    // If alpha test is disabled, we force alpha_ref to 0 so the shader discard fails.
-                    // If it is enabled, a subsequent D3DRS_ALPHAREF will overwrite it with the correct value.
-                    if (!S.v2) set_AlphaRef(0);
-                    break;
-                case D3DRS_ALPHAREF:
-                    set_AlphaRef(S.v2);
-                    break;
-                case D3DRS_CULLMODE:
-                    set_CullMode(S.v2);
-                    break;
-                case D3DRS_STENCILENABLE:
-                    bStencilEnable = S.v2 ? TRUE : FALSE;
-                    bUpdateStencil = TRUE;
-                    break;
-                case D3DRS_STENCILFUNC:
-                    stencilFunc = S.v2;
-                    bUpdateStencil = TRUE;
-                    break;
-                case D3DRS_STENCILREF:
-                    stencilRef = S.v2;
-                    bUpdateStencil = TRUE;
-                    break;
-                case D3DRS_STENCILMASK:
-                    stencilMask = S.v2;
-                    bUpdateStencil = TRUE;
-                    break;
-                case D3DRS_STENCILWRITEMASK:
-                    stencilWriteMask = S.v2;
-                    bUpdateStencil = TRUE;
-                    break;
-                case D3DRS_STENCILFAIL:
-                    stencilFail = S.v2;
-                    bUpdateStencil = TRUE;
-                    break;
-                case D3DRS_STENCILPASS:
-                    stencilPass = S.v2;
-                    bUpdateStencil = TRUE;
-                    break;
-                case D3DRS_STENCILZFAIL:
-                    stencilZFail = S.v2;
-                    bUpdateStencil = TRUE;
-                    break;
-                case D3DRS_ALPHABLENDENABLE:
-                    bBlendEnable = S.v2 ? TRUE : FALSE;
-                    bUpdateBlend = TRUE;
-                    break;
-                case D3DRS_SRCBLEND:
-                    blendSrc = S.v2;
-                    bUpdateBlend = TRUE;
-                    break;
-                case D3DRS_DESTBLEND:
-                    blendDst = S.v2;
-                    bUpdateBlend = TRUE;
-                    break;
-                case D3DRS_BLENDOP:
-                    blendOp = S.v2;
-                    bUpdateBlend = TRUE;
-                    break;
-                // Wait, these might not be defined if X-Ray uses separate alpha blend.
-                // It usually uses D3DRS_SRCBLENDALPHA etc. Wait, wait. Does XRay define D3DRS_SRCBLENDALPHA? 
-                // Let's check dx9 headers. Actually, X-Ray's SimulatorStates array uses the D3D9 enums.
-                case 207: // D3DRS_SRCBLENDALPHA
-                    blendSrcAlpha = S.v2;
-                    bUpdateBlend = TRUE;
-                    break;
-                case 208: // D3DRS_DESTBLENDALPHA
-                    blendDstAlpha = S.v2;
-                    bUpdateBlend = TRUE;
-                    break;
-                case 209: // D3DRS_BLENDOPALPHA
-                    blendOpAlpha = S.v2;
-                    bUpdateBlend = TRUE;
-                    break;
-                }
+                out->alpha_ref = 0;
+                out->flags |= F_ALPHAREF;
             }
+            break;
+        case D3DRS_ALPHAREF:
+            out->alpha_ref = S.v2;
+            out->flags |= F_ALPHAREF;
+            break;
+        case D3DRS_CULLMODE:
+            out->cull_mode = S.v2;
+            out->flags |= F_CULLMODE;
+            break;
+        case D3DRS_STENCILENABLE:
+            out->stencil_enable = S.v2 ? TRUE : FALSE;
+            out->flags |= F_STENCIL | F_STENCIL_EN;
+            break;
+        case D3DRS_STENCILFUNC:
+            out->stencil_func = S.v2;
+            out->flags |= F_STENCIL | F_STENCIL_FUNC;
+            break;
+        case D3DRS_STENCILREF:
+            out->stencil_ref = S.v2;
+            out->flags |= F_STENCIL | F_STENCIL_REF;
+            break;
+        case D3DRS_STENCILMASK:
+            out->stencil_mask = S.v2;
+            out->flags |= F_STENCIL | F_STENCIL_MASK;
+            break;
+        case D3DRS_STENCILWRITEMASK:
+            out->stencil_writemask = S.v2;
+            out->flags |= F_STENCIL | F_STENCIL_WM;
+            break;
+        case D3DRS_STENCILFAIL:
+            out->stencil_fail = S.v2;
+            out->flags |= F_STENCIL | F_STENCIL_FAIL;
+            break;
+        case D3DRS_STENCILPASS:
+            out->stencil_pass = S.v2;
+            out->flags |= F_STENCIL | F_STENCIL_PASS;
+            break;
+        case D3DRS_STENCILZFAIL:
+            out->stencil_zfail = S.v2;
+            out->flags |= F_STENCIL | F_STENCIL_ZFAIL;
+            break;
+        case D3DRS_ALPHABLENDENABLE:
+            out->blend_enable = S.v2 ? TRUE : FALSE;
+            out->flags |= F_BLEND;
+            break;
+        case D3DRS_SRCBLEND:
+            out->blend_src = S.v2;
+            out->flags |= F_BLEND;
+            break;
+        case D3DRS_DESTBLEND:
+            out->blend_dst = S.v2;
+            out->flags |= F_BLEND;
+            break;
+        case D3DRS_BLENDOP:
+            out->blend_op = S.v2;
+            out->flags |= F_BLEND;
+            break;
+        case 207: // D3DRS_SRCBLENDALPHA
+            out->blend_src_alpha = S.v2;
+            out->flags |= F_BLEND;
+            break;
+        case 208: // D3DRS_DESTBLENDALPHA
+            out->blend_dst_alpha = S.v2;
+            out->flags |= F_BLEND;
+            break;
+        case 209: // D3DRS_BLENDOPALPHA
+            out->blend_op_alpha = S.v2;
+            out->flags |= F_BLEND;
+            break;
         }
-        
-        if (bUpdateStencil)
-        {
-            set_Stencil(bStencilEnable, stencilFunc, stencilRef, stencilMask, stencilWriteMask, stencilFail, stencilPass, stencilZFail);
-        }
+    }
 
-        if (bUpdateBlend)
-        {
-            m_ctx->blend_enable = bBlendEnable;
-            m_ctx->blend_src = blendSrc;
-            m_ctx->blend_dst = blendDst;
-            m_ctx->blend_op = blendOp;
-            m_ctx->blend_src_alpha = blendSrcAlpha;
-            m_ctx->blend_dst_alpha = blendDstAlpha;
-            m_ctx->blend_op_alpha = blendOpAlpha;
-        }
+    return out;
+}
 
-    if (m_ctx->state != _state->state)
+unsigned long ID3DState::Release()
+{
+    ID3DState* self = this;
+    xr_delete(self);
+    return 0;
+}
+
+void CBackend::set_States(ID3DState* _state)
+{
+    if (!_state) return;
+
+    const u32 f = _state->flags;
+
+    if (f & ID3DState::F_ZENABLE)    set_Z(_state->z_enable);
+    if (f & ID3DState::F_ZWRITE)     set_ZWrite(_state->z_write_enable);
+    if (f & ID3DState::F_ZFUNC)      set_ZFunc(_state->z_func);
+    if (f & ID3DState::F_COLORWRITE) set_ColorWriteEnable(_state->colorwrite_mask);
+    if (f & ID3DState::F_ALPHAREF)   set_AlphaRef(_state->alpha_ref);
+    if (f & ID3DState::F_CULLMODE)   set_CullMode(_state->cull_mode);
+
+    if (f & ID3DState::F_STENCIL)
+    {
+        set_Stencil(
+            (f & ID3DState::F_STENCIL_EN)    ? _state->stencil_enable    : m_ctx->stencil_enable,
+            (f & ID3DState::F_STENCIL_FUNC)  ? _state->stencil_func      : m_ctx->stencil_func,
+            (f & ID3DState::F_STENCIL_REF)   ? _state->stencil_ref       : m_ctx->stencil_ref,
+            (f & ID3DState::F_STENCIL_MASK)  ? _state->stencil_mask      : m_ctx->stencil_mask,
+            (f & ID3DState::F_STENCIL_WM)    ? _state->stencil_writemask : m_ctx->stencil_writemask,
+            (f & ID3DState::F_STENCIL_FAIL)  ? _state->stencil_fail      : m_ctx->stencil_fail,
+            (f & ID3DState::F_STENCIL_PASS)  ? _state->stencil_pass      : m_ctx->stencil_pass,
+            (f & ID3DState::F_STENCIL_ZFAIL) ? _state->stencil_zfail     : m_ctx->stencil_zfail
+        );
+    }
+
+    if (f & ID3DState::F_BLEND)
+    {
+        m_ctx->blend_enable    = _state->blend_enable;
+        m_ctx->blend_src       = _state->blend_src;
+        m_ctx->blend_dst       = _state->blend_dst;
+        m_ctx->blend_op        = _state->blend_op;
+        m_ctx->blend_src_alpha = _state->blend_src_alpha;
+        m_ctx->blend_dst_alpha = _state->blend_dst_alpha;
+        m_ctx->blend_op_alpha  = _state->blend_op_alpha;
+    }
+
+    if (m_ctx->state != _state)
     {
         PGO(Msg("PGO:state_block"));
 #ifdef DEBUG
         stat.states++;
 #endif
-        m_ctx->state = _state->state;
+        m_ctx->state = _state;
     }
 
 #if defined(USE_VK)
     m_ctx->m_pipelineDirty = true;
 #endif
+}
+
+void CBackend::set_States(ref_state& _state)
+{
+    if (_state)
+        set_States(_state->state);
 }
 
 void CBackend::set_Blend(u32 enable, u32 src, u32 dst, u32 op,

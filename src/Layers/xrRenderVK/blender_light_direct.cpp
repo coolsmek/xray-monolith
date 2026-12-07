@@ -54,7 +54,7 @@ void CBlender_accum_direct::Compile(CBlender_Compile& C)
 		C.r_End();
 		break;
 	case SE_SUN_NEAR_HUD: // HUD dedicated near pass - uses accum_sun_hud_vk
-		C.r_Pass("accum_sun", "accum_sun_hud_vk", false, TRUE, FALSE, blend, D3DBLEND_ONE, dest);
+		C.r_Pass("accum_sun_hud_vk", "accum_sun_hud_vk", false, TRUE, FALSE, blend, D3DBLEND_ONE, dest);
 
 		C.r_CullMode(D3DCULL_NONE);
 		C.PassSET_ZB(TRUE, FALSE, TRUE); // force inverted Z-Buffer

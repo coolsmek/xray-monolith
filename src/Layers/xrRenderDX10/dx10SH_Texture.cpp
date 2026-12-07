@@ -44,6 +44,7 @@ CTexture::CTexture()
 	pTheora = NULL;
     gifPlayer = nullptr;
 	desc_cache = 0;
+	ZeroMemory(&desc, sizeof(desc)); // avoid returning garbage dims from get_Width/get_Height before a surface exists
 	seqMSPF = 0;
 	flags.MemoryUsage = 0;
 	flags.bLoaded = false;

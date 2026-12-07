@@ -145,11 +145,57 @@ typedef void* ID3DRasterizerState;
 typedef void* ID3DBlendState;
 typedef void* ID3DDepthStencilState;
 typedef void* ID3DSamplerState;
+class SimulatorStates;
+
 struct ID3DState {
+    // Bitmask of which render-state groups were explicitly specified in SimulatorStates
+    enum FlagBits : unsigned int {
+        F_ZENABLE      = 1u << 0,
+        F_ZWRITE       = 1u << 1,
+        F_ZFUNC        = 1u << 2,
+        F_COLORWRITE   = 1u << 3,
+        F_ALPHAREF     = 1u << 4,
+        F_CULLMODE     = 1u << 5,
+        F_STENCIL      = 1u << 6,
+        F_STENCIL_EN   = 1u << 7,
+        F_STENCIL_FUNC = 1u << 8,
+        F_STENCIL_REF  = 1u << 9,
+        F_STENCIL_MASK = 1u << 10,
+        F_STENCIL_WM   = 1u << 11,
+        F_STENCIL_FAIL = 1u << 12,
+        F_STENCIL_PASS = 1u << 13,
+        F_STENCIL_ZFAIL= 1u << 14,
+        F_BLEND        = 1u << 15,
+    };
+
+    unsigned int flags          = 0;
+    unsigned int z_enable       = 1;
+    unsigned int z_write_enable = 1;
+    unsigned int z_func         = 4; // D3DCMP_LESSEQUAL
+    unsigned int colorwrite_mask= 0xF;
+    unsigned int alpha_ref      = 0;
+    unsigned int cull_mode      = 3; // D3DCULL_CCW
+
+    unsigned int stencil_enable    = 0;
+    unsigned int stencil_func      = 8; // D3DCMP_ALWAYS
+    unsigned int stencil_ref       = 0;
+    unsigned int stencil_mask      = 0xFF;
+    unsigned int stencil_writemask = 0xFF;
+    unsigned int stencil_fail      = 1; // D3DSTENCILOP_KEEP
+    unsigned int stencil_pass      = 1;
+    unsigned int stencil_zfail     = 1;
+
+    unsigned int blend_enable    = 0;
+    unsigned int blend_src       = 2; // D3DBLEND_ONE
+    unsigned int blend_dst       = 1; // D3DBLEND_ZERO
+    unsigned int blend_op        = 1; // D3DBLENDOP_ADD
+    unsigned int blend_src_alpha = 2; // D3DBLEND_ONE
+    unsigned int blend_dst_alpha = 1; // D3DBLEND_ZERO
+    unsigned int blend_op_alpha  = 1; // D3DBLENDOP_ADD
+
     void Apply() {}
-    unsigned long Release() { return 0; }
-    template <typename T>
-    static ID3DState* Create(const T&) { return nullptr; }
+    unsigned long Release();
+    static ID3DState* Create(const SimulatorStates& state_code);
 };
 
 // ── Context / device / query stubs ───────────────────────────────────────────────────────────────────────────────────────────────────────

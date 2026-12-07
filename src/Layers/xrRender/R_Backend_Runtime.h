@@ -165,6 +165,7 @@ IC ID3DDepthStencilView* CBackend::get_ZB()
 	return pZB;
 }
 
+#if !defined(USE_VK)
 ICF void CBackend::set_States(ID3DState* _state)
  {
 	PROF_EVENT("CBackend::set_States");
@@ -181,6 +182,7 @@ ICF void CBackend::set_States(ID3DState* _state)
 		state->Apply();
 	}
 }
+#endif
 
 #ifdef _EDITOR
 IC void CBackend::set_Matrices			(SMatrixList*	_M)

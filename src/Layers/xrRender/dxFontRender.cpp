@@ -29,8 +29,16 @@ void dxFontRender::OnRender(CGameFont& owner)
 
 	if (!(owner.uFlags & CGameFont::fsValid))
 	{
+		// Font texture loads asynchronously; until it's loaded its size is unknown
+		// and glyph UVs would be computed against garbage/zero dimensions. Skip this
+		// frame's draw and retry once the texture is actually ready.
 		CTexture* T = RCache.get_ActiveTexture(0);
-		owner.vTS.set((int)T->get_Width(), (int)T->get_Height());
+		const bool ready = T && T->flags.bLoaded;
+		const u32 w = ready ? T->get_Width() : 0;
+		const u32 h = ready ? T->get_Height() : 0;
+		if (!w || !h)
+			return;
+		owner.vTS.set((int)w, (int)h);
 		owner.fTCHeight = owner.fHeight / float(owner.vTS.y);
 		owner.uFlags |= CGameFont::fsValid;
 	}
