@@ -66,6 +66,19 @@ namespace std
 
 struct VkRecordContext;
 
+enum class VkNamedSampler : uint8_t
+{
+    SlotFallback = 0,
+    NoFilter,
+    RTLinear,
+    Linear,
+    Base,
+    Material,
+    Smap,
+    Jitter,
+    Point
+};
+
 class vk_PipelineCacheManager
 {
 
@@ -78,7 +91,9 @@ public:
         std::vector<VkDescriptorSetLayout> setLayouts; // one per descriptor set index
         std::vector<uint32_t>             dynamicUniformBindings; // sorted list of uniform bindings expected
         bool                              validBindings[128] = {false}; // fast lookup for active shader bindings
-        std::vector<std::pair<uint32_t, std::string>> samplerBindings; // binding -> named sampler to bind
+
+        struct SamplerBinding { uint32_t binding; VkNamedSampler kind; std::string name; };
+        std::vector<SamplerBinding>       samplerBindings; // binding -> classified named sampler
 
         struct TextureBinding { uint32_t binding; uint32_t engineSlot; bool isVS; };
         std::vector<TextureBinding>       textureBindings; // explicit texture mapping from reflection

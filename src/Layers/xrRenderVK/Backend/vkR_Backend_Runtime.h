@@ -139,8 +139,11 @@ extern PFN_vkCmdSetStencilReference    g_vkCmdSetStencilReference;
 extern VkSampler g_smp_nofilter;
 extern VkSampler g_smp_linear;
 extern VkSampler g_smp_rtlinear;
+extern VkSampler g_smp_base;
 extern VkSampler g_smp_material;
 extern VkSampler g_smp_smap;
+extern VkSampler g_smp_jitter;
+extern VkSampler g_smp_point;
 
 #if defined(USE_VK)
 #include "../Managers/vk_DescriptorManager.h"
@@ -885,27 +888,43 @@ IC void vk_FlushDescriptors(VkCommandBuffer cmd)
 
         for (const auto& sb : entry.samplerBindings)
         {
-            // Sampler binding pairs with the same engine slot as its texture:
-            //   PS: SAMPLER 72..87 → slot (binding-72), image was 56..71 → slot (binding-56)
-            //   VS: SAMPLER 92..95 → slot (binding-92)
+            // Resolve DX10/11 named samplers directly (independent of texture slot indices).
             VkSampler s = VK_NULL_HANDLE;
-            CTexture* T = nullptr;
-            if (sb.first >= 72 && sb.first < 88) {            // PS sampler
-                u32 slot = sb.first - 72;
-                if (slot < 16) T = ctx->textures_ps[slot];
-            } else if (sb.first >= 92 && sb.first < 96) {     // VS sampler
-                u32 slot = sb.first - 92;
-                if (slot < 4) T = ctx->textures_vs[slot];
+            switch (sb.kind)
+            {
+            case VkNamedSampler::NoFilter: s = g_smp_nofilter; break;
+            case VkNamedSampler::RTLinear: s = g_smp_rtlinear; break;
+            case VkNamedSampler::Linear:   s = g_smp_linear;   break;
+            case VkNamedSampler::Base:     s = g_smp_base;     break;
+            case VkNamedSampler::Material: s = g_smp_material; break;
+            case VkNamedSampler::Smap:     s = g_smp_smap;     break;
+            case VkNamedSampler::Jitter:   s = g_smp_jitter;   break;
+            case VkNamedSampler::Point:    s = g_smp_point;    break;
+            case VkNamedSampler::SlotFallback:
+            default: break;
             }
-            if (T) { if (auto* srv = T->get_SRView()) s = srv->sampler; }
-            // Fallback to the null texture's sampler so the descriptor is always valid.
+
+            // Fallback for unrecognized sampler names or early init before CRenderTarget:
+            if (s == VK_NULL_HANDLE)
+            {
+                CTexture* T = nullptr;
+                if (sb.binding >= 72 && sb.binding < 88) {            // PS sampler
+                    u32 slot = sb.binding - 72;
+                    if (slot < 16) T = ctx->textures_ps[slot];
+                } else if (sb.binding >= 92 && sb.binding < 96) {     // VS sampler
+                    u32 slot = sb.binding - 92;
+                    if (slot < 4) T = ctx->textures_vs[slot];
+                }
+                if (T) { if (auto* srv = T->get_SRView()) s = srv->sampler; }
+            }
+            // Final fallback to the null texture's sampler so the descriptor is always valid.
             if (s == VK_NULL_HANDLE && s_pNullTexture && s_pNullTexture->get_SRView())
                 s = s_pNullTexture->get_SRView()->sampler;
 
-            if (ctx->s_cache.samplers[sb.first] != s) {
-                ctx->s_cache.samplers[sb.first] = s;
+            if (ctx->s_cache.samplers[sb.binding] != s) {
+                ctx->s_cache.samplers[sb.binding] = s;
                 bDirtyPush = true;
-                dirtyReasonBinding = sb.first;
+                dirtyReasonBinding = sb.binding;
                 dirtyReasonStr = "SAMPLER_CHANGED";
             }
         }
@@ -916,7 +935,7 @@ IC void vk_FlushDescriptors(VkCommandBuffer cmd)
         hash_combine((uint64_t)ctx->s_cache.views[tb.binding]);
     }
     for (const auto& sb : entry.samplerBindings) {
-        hash_combine((uint64_t)ctx->s_cache.samplers[sb.first]);
+        hash_combine((uint64_t)ctx->s_cache.samplers[sb.binding]);
     }
 
     // ── 3. Find or Build Descriptor Set ───────────────────────────────────────
@@ -950,7 +969,7 @@ IC void vk_FlushDescriptors(VkCommandBuffer cmd)
                         Msg("   tex b=%u slot=%u vs=%d view=%p", tb.binding, tb.engineSlot,
                             (int)tb.isVS, (void*)ctx->s_cache.views[tb.binding]);
                     for (const auto& sb : entry.samplerBindings)
-                        Msg("   smp b=%u samp=%p", sb.first, (void*)ctx->s_cache.samplers[sb.first]);
+                        Msg("   smp b=%u name=%s samp=%p", sb.binding, sb.name.c_str(), (void*)ctx->s_cache.samplers[sb.binding]);
                     s_dbg++;
                 }
 
@@ -998,7 +1017,7 @@ IC void vk_FlushDescriptors(VkCommandBuffer cmd)
                 }
 
                 for (const auto& sb : entry.samplerBindings) {
-                    VkSampler s = ctx->s_cache.samplers[sb.first];
+                    VkSampler s = ctx->s_cache.samplers[sb.binding];
                     if (s == VK_NULL_HANDLE) continue;
 
                     VkDescriptorImageInfo si{};
@@ -1009,7 +1028,7 @@ IC void vk_FlushDescriptors(VkCommandBuffer cmd)
                     VkWriteDescriptorSet wSamp{};
                     wSamp.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
                     wSamp.dstSet          = set;
-                    wSamp.dstBinding      = sb.first;
+                    wSamp.dstBinding      = sb.binding;
                     wSamp.dstArrayElement = 0;
                     wSamp.descriptorCount = 1;
                     wSamp.descriptorType  = VK_DESCRIPTOR_TYPE_SAMPLER;

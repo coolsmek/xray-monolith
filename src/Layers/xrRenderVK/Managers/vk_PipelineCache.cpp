@@ -778,6 +778,18 @@ vk_PipelineCacheManager::PipelineEntry vk_PipelineCacheManager::CompilePipeline(
         return a.binding < b.binding;
     });
 
+    auto classifyNamedSampler = [](const std::string& name) -> VkNamedSampler {
+        if (name == "smp_nofilter") return VkNamedSampler::NoFilter;
+        if (name == "smp_rtlinear") return VkNamedSampler::RTLinear;
+        if (name == "smp_linear" || name == "smp_linear2") return VkNamedSampler::Linear;
+        if (name == "smp_base" || name == "smp_bump_ds")   return VkNamedSampler::Base;
+        if (name == "smp_material") return VkNamedSampler::Material;
+        if (name == "smp_smap")     return VkNamedSampler::Smap;
+        if (name == "smp_jitter")   return VkNamedSampler::Jitter;
+        if (name == "smp_point")    return VkNamedSampler::Point;
+        return VkNamedSampler::SlotFallback;
+    };
+
     uint32_t lastSet = ~0u;
     uint32_t lastBinding = ~0u;
     for (const auto& b : allBindings)
@@ -786,7 +798,7 @@ vk_PipelineCacheManager::PipelineEntry vk_PipelineCacheManager::CompilePipeline(
             entry.validBindings[b.binding] = true;
 
         if (b.type == VK_DESCRIPTOR_TYPE_SAMPLER)
-            entry.samplerBindings.emplace_back(b.binding, b.name);
+            entry.samplerBindings.push_back({ b.binding, classifyNamedSampler(b.name), b.name });
         else if (b.type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)
             entry.textureBindings.push_back({ b.binding, b.engineSlot, b.isVS });
 
