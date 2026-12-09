@@ -56,6 +56,7 @@ void CBlender_bloom_build::Compile(CBlender_Compile& C)
 		C.r_Pass("stub_notransform_build", "bloom_filter_f", FALSE, FALSE, FALSE);
 		//C.r_Sampler_clf		("s_bloom",			r2_RT_bloom1);
 		C.r_dx10Texture("s_bloom", r2_RT_bloom1);
+		C.r_dx10Texture("s_image", r2_RT_bloom1);
 		C.r_dx10Sampler("smp_rtlinear");
 		C.r_End();
 		break;
@@ -63,6 +64,7 @@ void CBlender_bloom_build::Compile(CBlender_Compile& C)
 		C.r_Pass("stub_notransform_build", "bloom_filter_f", FALSE, FALSE, FALSE);
 		//C.r_Sampler_clf		("s_bloom",			r2_RT_bloom2);
 		C.r_dx10Texture("s_bloom", r2_RT_bloom2);
+		C.r_dx10Texture("s_image", r2_RT_bloom2);
 		C.r_dx10Sampler("smp_rtlinear");
 		C.r_End();
 		break;

@@ -23,7 +23,8 @@ public:
     ref_rt rt_GammaScratch; // NEW: snapshot of composited swapchain image, input to gamma-correct pass
     ref_rt rt_ui_pda;
     ref_rt rt_secondVP;
-    ref_rt rt_Bloom_1;     // 256x256 bloom/luminance source
+    ref_rt rt_Bloom_1;     // 256x256 bloom/luminance source & final blurred bloom
+    ref_rt rt_Bloom_2;     // 256x256 bloom ping-pong intermediate
     ref_rt rt_LUM_64;      // 64x64 luminance downsample
     ref_rt rt_LUM_8;       // 8x8 luminance downsample
     ref_rt rt_LUM_pool[2]; // 1x1xFP32 ping-pong exposure results
@@ -58,11 +59,13 @@ public:
     u32      dwLightMarkerID;
 
     // ── Combine pass resources ────────────────────────────────────────────
-    ref_shader  s_combine;  // blender_combine element 0 = combine_1.vs + combine_1_nomsaa.ps
+    ref_shader  s_combine;  // blender_combine E[0]=combine_1, E[1]=combine_2_AA, E[2]=combine_2_NAA
     ref_geom    g_combine;  // FVF::TL fullscreen quad (RCache dynamic VB + QuadIB)
     ref_geom    g_combine_cuboid; // 3D cascade frustum cuboid (POSITION0 float4)
+    ref_geom    g_aa_AA;    // v_aa fullscreen quad for combine_2 (AA/NAA + bloom + tonemap)
+    Fmatrix     Matrix_previous;
 
-    // ── Luminance / tonemap resources ─────────────────────────────────────
+    // ── Luminance / tonemap & bloom resources ─────────────────────────────
     ref_shader  s_bloom;
     ref_shader  s_luminance;
     ref_geom    g_bloom_build;
@@ -92,9 +95,9 @@ public:
     void phase_scene_begin(VkRenderingFlags flags = 0);
     // End G-Buffer pass; transition rt_Position/Normal/Color → SHADER_READ_ONLY.
     void phase_scene_end();
-    // Compute 1x1 dynamic eye-adaptation exposure into rt_LUM_pool[1] and swap pool.
-    void phase_luminance_vk(VkCommandBuffer cmd);
-    // Blit rt_Color to the provided swapchain image and transition to PRESENT_SRC.
+    // Compute 1x1 dynamic eye-adaptation exposure (rt_LUM_pool) and blurred bloom (rt_Bloom_1).
+    void phase_bloom_vk(VkCommandBuffer cmd);
+    // Run combine_1, forward rendering, bloom/luminance, combine_2 -> rt_Color, and blit to swapchain.
     void phase_combine(VkCommandBuffer cmd, VkImage swapchainImage, VkImageView swapchainView);
 
     // ── Gamma / Brightness / Contrast (software post-process; VK has no hw gamma ramp) ──

@@ -72,6 +72,7 @@ CRenderTarget::CRenderTarget()
     f_bloom_factor             = 0.5f;
     f_luminance_adapt          = 0.5f;
     m_bLumPoolInitialized      = false;
+    Matrix_previous.identity();
 
     Msg("* [RT] creating render targets %dx%d", dwWidth, dwHeight);
 
@@ -88,6 +89,7 @@ CRenderTarget::CRenderTarget()
 
     // Bloom & luminance adaptation targets (matches R4 creation)
     rt_Bloom_1.create(r2_RT_bloom1, BLOOM_size_X, BLOOM_size_Y, D3DFMT_A8R8G8B8);
+    rt_Bloom_2.create(r2_RT_bloom2, BLOOM_size_X, BLOOM_size_Y, D3DFMT_A8R8G8B8);
     rt_LUM_64.create(r2_RT_luminance_t64, 64, 64, D3DFMT_A16B16G16R16F);
     rt_LUM_8.create(r2_RT_luminance_t8, 8, 8, D3DFMT_A16B16G16R16F);
     t_LUM_src.create(r2_RT_luminance_src);
@@ -193,6 +195,14 @@ CRenderTarget::CRenderTarget()
         D3DFVF_TEXCOORDSIZE4(4) | D3DFVF_TEXCOORDSIZE4(5) |
         D3DFVF_TEXCOORDSIZE4(6) | D3DFVF_TEXCOORDSIZE4(7),
         RCache.Vertex.Buffer(), RCache.QuadIB);
+    {
+        u32 fvf_aa_AA = D3DFVF_XYZRHW | D3DFVF_TEX7 |
+            D3DFVF_TEXCOORDSIZE2(0) | D3DFVF_TEXCOORDSIZE2(1) |
+            D3DFVF_TEXCOORDSIZE2(2) | D3DFVF_TEXCOORDSIZE2(3) |
+            D3DFVF_TEXCOORDSIZE2(4) | D3DFVF_TEXCOORDSIZE4(5) |
+            D3DFVF_TEXCOORDSIZE4(6);
+        g_aa_AA.create(fvf_aa_AA, RCache.Vertex.Buffer(), RCache.QuadIB);
+    }
     Msg("* [RT] constructor done");
 }
 
@@ -204,6 +214,7 @@ CRenderTarget::~CRenderTarget()
     t_LUM_dest.destroy();
 
     rt_Bloom_1.destroy();
+    rt_Bloom_2.destroy();
     rt_LUM_64.destroy();
     rt_LUM_8.destroy();
     rt_LUM_pool[0].destroy();
@@ -538,15 +549,51 @@ void CRenderTarget::phase_scene_end()
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// phase_luminance_vk — downsample rt_Generic_1 (combine_1 high output) →
-//   rt_Bloom_1 (256x256) → rt_LUM_64 (64x64) → rt_LUM_8 (8x8) → rt_LUM_pool[1] (1x1)
-// and swap rt_LUM_pool[0] / rt_LUM_pool[1] to drive r2_tonemap adaptation.
+// Gaussian bloom filter weights (mirrors r4_rendertarget_phase_bloom.cpp)
 // ─────────────────────────────────────────────────────────────────────────────
-void CRenderTarget::phase_luminance_vk(VkCommandBuffer cmd)
+static void CalcGauss_k7(
+    Fvector4& w0,
+    Fvector4& w1,
+    float r = 3.3f,
+    float s_out = 1.f)
+{
+    float W[8];
+    float mag = 0.f;
+    for (int i = -7; i <= 0; i++) W[-i] = expf(-float(i * i) / (2.f * r * r));
+    for (int i = 0; i < 8; i++) mag += i ? 2.f * W[i] : W[i];
+    for (int i = 0; i < 8; i++) W[i] = s_out * W[i] / mag;
+
+    w0.set(W[1], W[2], W[3], W[4]); // -1, -2, -3, -4
+    w1.set(W[5], W[6], W[7], W[0]); // -5, -6, -7, 0
+}
+
+static void CalcGauss_wave(
+    Fvector4& w0,
+    Fvector4& w1,
+    float r_base = 3.3f,
+    float r_detail = 1.0f,
+    float s_out = 1.f)
+{
+    Fvector4 t0, t1;
+    CalcGauss_k7(w0, w1, r_base, s_out);
+    CalcGauss_k7(t0, t1, r_detail, s_out);
+    w0.add(t0);
+    w1.add(t1);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// phase_bloom_vk — mirrors DX11 phase_bloom() + phase_luminance():
+//   Pass 0: bloom_build (rt_Generic_1 → rt_Bloom_1 256x256)
+//   Passes 1-3: luminance downsample (rt_Bloom_1 → rt_LUM_64 → rt_LUM_8 → rt_LUM_pool[1] + swap)
+//   Passes 4-5: bloom blur (slow separable 15-tap Gaussian or fast 4-tap filter,
+//               rt_Bloom_1 → rt_Bloom_2 → rt_Bloom_1) for combine_2 sampling.
+// ─────────────────────────────────────────────────────────────────────────────
+void CRenderTarget::phase_bloom_vk(VkCommandBuffer cmd)
 {
     if (!s_bloom || !s_luminance || !g_bloom_build || !g_bloom_filter ||
         !rt_Generic_1 || !rt_Generic_1->pRT ||
         !rt_Bloom_1   || !rt_Bloom_1->pRT   ||
+        !rt_Bloom_2   || !rt_Bloom_2->pRT   ||
         !rt_LUM_64    || !rt_LUM_64->pRT    ||
         !rt_LUM_8     || !rt_LUM_8->pRT     ||
         !rt_LUM_pool[0] || !rt_LUM_pool[0]->pRT ||
@@ -571,7 +618,7 @@ void CRenderTarget::phase_luminance_vk(VkCommandBuffer cmd)
     };
 #pragma pack(pop)
 
-    vk_ScopedPass passLum(cmd, "Luminance Adaptation (r2_tonemap)", vk_colors::PostProcess);
+    vk_ScopedPass passBloom(cmd, "Bloom & Luminance Adaptation", vk_colors::PostProcess);
 
     // stub_notransform_build.vs and stub_notransform_filter.vs transform P.xy by
     // (P.xy + 0.5) * screen_res.zw * 2 - 1 (flipped in Y). Because Vulkan sets
@@ -768,12 +815,162 @@ void CRenderTarget::phase_luminance_vk(VkCommandBuffer cmd)
     finishReadRT(rt_LUM_pool[1],
         VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);
 
-    RCache.set_Z(TRUE);
-    RCache.set_RT(nullptr, 0);
-
     std::swap(rt_LUM_pool[0], rt_LUM_pool[1]);
     t_LUM_src->surface_set(nullptr);
     t_LUM_dest->surface_set(nullptr);
+
+    // ── Passes 4-5: Bloom blur (rt_Bloom_1 → rt_Bloom_2 → rt_Bloom_1) ────────
+    // rt_Bloom_1 is currently in SHADER_READ_ONLY_OPTIMAL from Pass 0.
+    if (ps_r2_ls_flags.test(R2FLAG_FASTBLOOM))
+    {
+        const float _w = float(BLOOM_size_X);
+        const float _h = float(BLOOM_size_Y);
+        const float ddw = (1.f / _w) * ps_r2_ls_bloom_kernel_b;
+        const float ddh = (1.f / _h) * ps_r2_ls_bloom_kernel_b;
+        const Fvector2 p0 = { .5f / _w, .5f / _h };
+        Fvector2 a[4] = {
+            { p0.x - ddw, p0.y - ddh },
+            { p0.x + ddw, p0.y + ddh },
+            { p0.x + ddw, p0.y - ddh },
+            { p0.x - ddw, p0.y + ddh }
+        };
+        Fvector2 b[4] = {
+            { 1.f + a[0].x, 1.f + a[0].y },
+            { 1.f + a[1].x, 1.f + a[1].y },
+            { 1.f + a[2].x, 1.f + a[2].y },
+            { 1.f + a[3].x, 1.f + a[3].y }
+        };
+        u32 Offset = emitBuildQuad(a, b, _w, _h);
+
+        // Pass 4 (P0): rt_Bloom_1 → rt_Bloom_2
+        prepareWriteRT(rt_Bloom_2, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);
+        u_setrt(rt_Bloom_2, ref_rt(), ref_rt(), nullptr);
+        RCache.set_Element(s_bloom->E[3]);
+        RCache.set_Geometry(g_bloom_build);
+        RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
+        if (m_bRenderingPassActive) { vkCmdEndRendering(cmd); m_bRenderingPassActive = false; }
+        finishReadRT(rt_Bloom_2, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);
+
+        // Pass 5 (P1): rt_Bloom_2 → rt_Bloom_1
+        prepareWriteRT(rt_Bloom_1, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);
+        u_setrt(rt_Bloom_1, ref_rt(), ref_rt(), nullptr);
+        RCache.set_Element(s_bloom->E[4]);
+        RCache.set_Geometry(g_bloom_build);
+        RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
+        if (m_bRenderingPassActive) { vkCmdEndRendering(cmd); m_bRenderingPassActive = false; }
+        finishReadRT(rt_Bloom_1, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);
+    }
+    else
+    {
+        // Slow separable Gaussian filter (mirrors r4_rendertarget_phase_bloom.cpp).
+        // Subtract half-texel (0.5/BLOOM_size_X, 0.5/BLOOM_size_Y) from DX11's a_k
+        // so pixel center (i+0.5, j+0.5) under Vulkan's RT-sized viewport matches DX11.
+        auto emitBloomGaussQuad = [&](const Fvector4 a[8]) -> u32 {
+            u32 Offset = 0;
+            v_filter* pv = (v_filter*)RCache.Vertex.Lock(4, g_bloom_filter->vb_stride, Offset);
+            // 0 - LB
+            pv->p.set(x0, y1, 0.f, 1.f);
+            pv->uv[0].set(a[0].x, 1.f + a[0].y, 0.f, 0.f);
+            for (int k = 1; k < 8; ++k) pv->uv[k].set(a[k].x, 1.f + a[k].y, 1.f + a[k].z, a[k].w);
+            pv++;
+            // 1 - LT
+            pv->p.set(x0, y0, 0.f, 1.f);
+            pv->uv[0].set(a[0].x, a[0].y, 0.f, 0.f);
+            for (int k = 1; k < 8; ++k) pv->uv[k].set(a[k].x, a[k].y, a[k].z, a[k].w);
+            pv++;
+            // 2 - RB
+            pv->p.set(x1, y1, 0.f, 1.f);
+            pv->uv[0].set(1.f + a[0].x, 1.f + a[0].y, 0.f, 0.f);
+            for (int k = 1; k < 8; ++k) pv->uv[k].set(1.f + a[k].x, 1.f + a[k].y, 1.f + a[k].z, 1.f + a[k].w);
+            pv++;
+            // 3 - RT
+            pv->p.set(x1, y0, 0.f, 1.f);
+            pv->uv[0].set(1.f + a[0].x, a[0].y, 0.f, 0.f);
+            for (int k = 1; k < 8; ++k) pv->uv[k].set(1.f + a[k].x, a[k].y, a[k].z, 1.f + a[k].w);
+            pv++;
+            RCache.Vertex.Unlock(4, g_bloom_filter->vb_stride);
+            return Offset;
+        };
+
+        const float _w = float(BLOOM_size_X);
+        const float _h = float(BLOOM_size_Y);
+        const Fvector2 two  = { 2.f / _w, 2.f / _h };
+        const Fvector2 one  = { 1.f / _w, 1.f / _h };
+        const Fvector2 half = { .5f / _w, .5f / _h };
+
+        // Pass 4: Horizontal filter (rt_Bloom_1 → rt_Bloom_2)
+        {
+            Fvector4 a[8];
+            a[0].set(0.f, 0.f, 0.f, 0.f);
+            a[1].set(-one.x - half.x, 0.f, 0.f, one.x + half.x);
+            for (int k = 2; k < 8; ++k)
+                a[k].set(a[k - 1].x - two.x, 0.f, 0.f, a[k - 1].w + two.x);
+
+            u32 Offset = emitBloomGaussQuad(a);
+            Fvector4 w0, w1;
+            const float kernel = ps_r2_ls_bloom_kernel_g;
+            CalcGauss_wave(w0, w1, kernel, kernel / 3.f, ps_r2_ls_bloom_kernel_scale);
+
+            prepareWriteRT(rt_Bloom_2, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);
+            u_setrt(rt_Bloom_2, ref_rt(), ref_rt(), nullptr);
+            RCache.set_Element(s_bloom->E[1]);
+            RCache.set_ca("weight", 0, w0);
+            RCache.set_ca("weight", 1, w1);
+            RCache.set_Geometry(g_bloom_filter);
+            RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
+            if (m_bRenderingPassActive) { vkCmdEndRendering(cmd); m_bRenderingPassActive = false; }
+            finishReadRT(rt_Bloom_2, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);
+        }
+
+        // Pass 5: Vertical filter (rt_Bloom_2 → rt_Bloom_1)
+        {
+            Fvector4 a[8];
+            a[0].set(0.f, 0.f, 0.f, 0.f);
+            a[1].set(0.f, -one.y - half.y, one.y + half.y, 0.f);
+            for (int k = 2; k < 8; ++k)
+                a[k].set(0.f, a[k - 1].y - two.y, a[k - 1].z + two.y, 0.f);
+
+            u32 Offset = emitBloomGaussQuad(a);
+            Fvector4 w0, w1;
+            const float kernel = ps_r2_ls_bloom_kernel_g * float(Device.dwHeight) / float(Device.dwWidth);
+            CalcGauss_wave(w0, w1, kernel, kernel / 3.f, ps_r2_ls_bloom_kernel_scale);
+
+            prepareWriteRT(rt_Bloom_1, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);
+            u_setrt(rt_Bloom_1, ref_rt(), ref_rt(), nullptr);
+            RCache.set_Element(s_bloom->E[2]);
+            RCache.set_ca("weight", 0, w0);
+            RCache.set_ca("weight", 1, w1);
+            RCache.set_Geometry(g_bloom_filter);
+            RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
+            if (m_bRenderingPassActive) { vkCmdEndRendering(cmd); m_bRenderingPassActive = false; }
+            finishReadRT(rt_Bloom_1, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);
+        }
+    }
+
+    // Clear bloom target when a menu post-process UI is active (matches DX11).
+    const bool _menu_pp = g_pGamePersistent ? g_pGamePersistent->OnRenderPPUI_query() : false;
+    if (_menu_pp)
+    {
+        VkImage bloomImg = rt_Bloom_1->pRT->image;
+        vk_TransitionImageLayout(cmd, bloomImg, VK_IMAGE_ASPECT_COLOR_BIT,
+            rt_Bloom_1->pRT->currentLayout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+            VK_ACCESS_2_SHADER_READ_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        VkClearColorValue zeroClear{};
+        VkImageSubresourceRange range{};
+        range.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        range.levelCount = 1;
+        range.layerCount = 1;
+        vkCmdClearColorImage(cmd, bloomImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zeroClear, 1, &range);
+        vk_TransitionImageLayout(cmd, bloomImg, VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+        rt_Bloom_1->pRT->currentLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+
+    RCache.set_Z(TRUE);
+    RCache.set_RT(nullptr, 0);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -953,18 +1150,15 @@ void CRenderTarget::phase_combine(VkCommandBuffer cmd, VkImage swapchainImage, V
         RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
     }
 
-    // End the combine_1 render pass since phase_luminance_vk and render_forward need different attachment setups
+    // End the combine_1 render pass since render_forward binds only rt_Generic_0 + pZB
     if (m_bRenderingPassActive)
     {
         vkCmdEndRendering(cmd);
         m_bRenderingPassActive = false;
     }
 
-    phase_luminance_vk(cmd);
-
-    // Forward rendering (transparents, particles, HUD etc.)
-    // Only bind rt_Generic_0 and the base depth buffer to match DX11 logic,
-    // avoiding pipeline compilation failure on colorFormatCount mismatch!
+    // ── 6. Forward rendering (transparents, particles, HUD) → rt_Generic_0 ──
+    // Runs before phase_bloom_vk() + combine_2, matching DX11 phase_combine order.
     u_setrt(rt_Generic_0, nullptr, nullptr, &pZB);
     RCache.set_RT(rt_Generic_0 ? rt_Generic_0->pRT : nullptr, 0);
     RCache.set_RT(nullptr, 1);
@@ -979,7 +1173,165 @@ void CRenderTarget::phase_combine(VkCommandBuffer cmd, VkImage swapchainImage, V
 
     RImplementation.render_forward();
 
-    // End the forward render pass
+    if (m_bRenderingPassActive)
+    {
+        vkCmdEndRendering(cmd);
+        m_bRenderingPassActive = false;
+    }
+
+    // ── 7. Bloom & luminance adaptation (rt_Generic_1 → rt_LUM_pool & rt_Bloom_1) ──
+    phase_bloom_vk(cmd);
+
+    // ── 8. Combine-2 (rt_Generic_0 + rt_Bloom_1 → rt_Color) ──────────────────
+    // Composites blurred bloom, Uncharted2 tonemap (if enabled), img_corrections
+    // (r__exposure/r__gamma/r__saturation), mblur, and vignette into rt_Color.
+    if (!rt_Generic_0 || !rt_Generic_0->pRT || !rt_Color || !rt_Color->pRT) return;
+
+    vk_TransitionImageLayout(cmd, rt_Generic_0->pRT->image, VK_IMAGE_ASPECT_COLOR_BIT,
+        rt_Generic_0->pRT->currentLayout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+    rt_Generic_0->pRT->currentLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+    // Drain combine_1 fragment reads of rt_Color before reusing rt_Color as LDR output.
+    vk_TransitionImageLayout(cmd, rt_Color->pRT->image, VK_IMAGE_ASPECT_COLOR_BIT,
+        rt_Color->pRT->currentLayout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+        VK_ACCESS_2_SHADER_READ_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    rt_Color->pRT->currentLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+    if (g_aa_AA)
+    {
+#pragma pack(push, 4)
+        struct v_aa
+        {
+            Fvector4 p;
+            Fvector2 uv0;
+            Fvector2 uv1;
+            Fvector2 uv2;
+            Fvector2 uv3;
+            Fvector2 uv4;
+            Fvector4 uv5;
+            Fvector4 uv6;
+        };
+#pragma pack(pop)
+
+        u_setrt(rt_Color, ref_rt(), ref_rt(), &pZB);
+        RCache.set_RT(rt_Color->pRT, 0);
+        RCache.set_RT(nullptr, 1);
+        RCache.set_ZB(&pZB);
+        RCache.set_CullMode(CULL_NONE);
+        RCache.set_Stencil(FALSE);
+        RCache.set_ColorWriteEnable();
+        RCache.set_Z(FALSE);
+        RCache.set_ZWrite(FALSE);
+        RCache.set_Blend(FALSE);
+
+        const float _w = float(Device.dwWidth);
+        const float _h = float(Device.dwHeight);
+        const float ddw = 1.f / _w;
+        const float ddh = 1.f / _h;
+        // stub_notransform_aa_aa.vs adds +0.5 to P.xy before normalizing by screen_res;
+        // using [-0.5, W-0.5] x [-0.5, H-0.5] with p0=(0,0), p1=(1,1) yields exact
+        // DX11 pixel-center UVs ((i+0.5)/W, (j+0.5)/H).
+        const float x0 = -0.5f;
+        const float y0 = -0.5f;
+        const float x1 = _w - 0.5f;
+        const float y1 = _h - 0.5f;
+        const Fvector2 p0 = { 0.f, 0.f };
+        const Fvector2 p1 = { 1.f, 1.f };
+
+        u32 aaOffset = 0;
+        v_aa* pva = (v_aa*)RCache.Vertex.Lock(4, g_aa_AA->vb_stride, aaOffset);
+        // 0 - LB
+        pva->p.set(x0, y1, 0.f, 1.f);
+        pva->uv0.set(p0.x, p1.y);
+        pva->uv1.set(p0.x - ddw, p1.y - ddh);
+        pva->uv2.set(p0.x + ddw, p1.y + ddh);
+        pva->uv3.set(p0.x + ddw, p1.y - ddh);
+        pva->uv4.set(p0.x - ddw, p1.y + ddh);
+        pva->uv5.set(p0.x - ddw, p1.y, p1.y, p0.x + ddw);
+        pva->uv6.set(p0.x, p1.y - ddh, p1.y + ddh, p0.x);
+        pva++;
+        // 1 - LT
+        pva->p.set(x0, y0, 0.f, 1.f);
+        pva->uv0.set(p0.x, p0.y);
+        pva->uv1.set(p0.x - ddw, p0.y - ddh);
+        pva->uv2.set(p0.x + ddw, p0.y + ddh);
+        pva->uv3.set(p0.x + ddw, p0.y - ddh);
+        pva->uv4.set(p0.x - ddw, p0.y + ddh);
+        pva->uv5.set(p0.x - ddw, p0.y, p0.y, p0.x + ddw);
+        pva->uv6.set(p0.x, p0.y - ddh, p0.y + ddh, p0.x);
+        pva++;
+        // 2 - RB
+        pva->p.set(x1, y1, 0.f, 1.f);
+        pva->uv0.set(p1.x, p1.y);
+        pva->uv1.set(p1.x - ddw, p1.y - ddh);
+        pva->uv2.set(p1.x + ddw, p1.y + ddh);
+        pva->uv3.set(p1.x + ddw, p1.y - ddh);
+        pva->uv4.set(p1.x - ddw, p1.y + ddh);
+        pva->uv5.set(p1.x - ddw, p1.y, p1.y, p1.x + ddw);
+        pva->uv6.set(p1.x, p1.y - ddh, p1.y + ddh, p1.x);
+        pva++;
+        // 3 - RT
+        pva->p.set(x1, y0, 0.f, 1.f);
+        pva->uv0.set(p1.x, p0.y);
+        pva->uv1.set(p1.x - ddw, p0.y - ddh);
+        pva->uv2.set(p1.x + ddw, p0.y + ddh);
+        pva->uv3.set(p1.x + ddw, p0.y - ddh);
+        pva->uv4.set(p1.x - ddw, p0.y + ddh);
+        pva->uv5.set(p1.x - ddw, p0.y, p0.y, p1.x + ddw);
+        pva->uv6.set(p1.x, p0.y - ddh, p0.y + ddh, p1.x);
+        pva++;
+        RCache.Vertex.Unlock(4, g_aa_AA->vb_stride);
+
+        static Fmatrix m_saved_viewproj = Fidentity;
+        Fmatrix m_current;
+        if (!Device.m_SecondViewport.IsSVPFrame())
+        {
+            Matrix_previous.mul(m_saved_viewproj, Device.mInvView);
+            m_current.set(Device.mProject);
+            m_saved_viewproj.set(Device.mFullTransform);
+        }
+        else
+        {
+            m_current.set(Device.mProject);
+        }
+        Fvector2 m_blur_scale;
+        const float mb = ps_r2_mblur / 2.f;
+        m_blur_scale.set(mb, -mb).div(12.f);
+
+        if (ps_r2_ls_flags.test(R2FLAG_AA))
+            RCache.set_Element(s_combine->E[1]);
+        else
+            RCache.set_Element(s_combine->E[2]);
+
+        RCache.set_c("e_barrier", ps_r2_aa_barier.x, ps_r2_aa_barier.y, ps_r2_aa_barier.z, 0.f);
+        RCache.set_c("e_weights", ps_r2_aa_weight.x, ps_r2_aa_weight.y, ps_r2_aa_weight.z, 0.f);
+        RCache.set_c("e_kernel",  ps_r2_aa_kernel, ps_r2_aa_kernel, ps_r2_aa_kernel, 0.f);
+        RCache.set_c("m_current",  m_current);
+        RCache.set_c("m_previous", Matrix_previous);
+        RCache.set_c("m_blur",     m_blur_scale.x, m_blur_scale.y, 0.f, 0.f);
+        RCache.set_c("mask_control", ps_r2_mask_control.x, ps_r2_mask_control.y, ps_r2_mask_control.z, ps_r2_mask_control.w);
+
+        RCache.set_c("tnmp_a", ps_r2_tnmp_a);
+        RCache.set_c("tnmp_b", ps_r2_tnmp_b);
+        RCache.set_c("tnmp_c", ps_r2_tnmp_c);
+        RCache.set_c("tnmp_d", ps_r2_tnmp_d);
+        RCache.set_c("tnmp_e", ps_r2_tnmp_e);
+        RCache.set_c("tnmp_f", ps_r2_tnmp_f);
+        RCache.set_c("tnmp_w", ps_r2_tnmp_w);
+        RCache.set_c("tnmp_exposure", ps_r2_tnmp_exposure);
+        RCache.set_c("tnmp_gamma",    ps_r2_tnmp_gamma);
+        RCache.set_c("tnmp_onoff",    ps_r2_tnmp_onoff);
+
+        RCache.set_Geometry(g_aa_AA);
+        {
+            vk_ScopedPass passCombine2(cmd, "Post-Process Combine (combine_2 + Bloom)", vk_colors::PostProcess);
+            RCache.Render(D3DPT_TRIANGLELIST, aaOffset, 0, 4, 0, 2);
+        }
+    }
+
     if (m_bRenderingPassActive)
     {
         vkCmdEndRendering(cmd);
@@ -987,20 +1339,18 @@ void CRenderTarget::phase_combine(VkCommandBuffer cmd, VkImage swapchainImage, V
     }
     RCache.set_RT(nullptr, 0);
     RCache.set_RT(nullptr, 1);
-    // RCache.set_ZB(nullptr);  // Reverted: UI dynamic rendering needs the depth attachment format to compile stencil pipelines
     RCache.set_Stencil(FALSE);
 
-    // ── 6. Blit rt_Generic_0 → swapchain ─────────────────────────────────────
-    if (!rt_Generic_0 || !rt_Generic_0->pRT) return;
-    VkImage srcImage = rt_Generic_0->pRT->image;
+    // ── 9. Blit rt_Color → swapchain ─────────────────────────────────────────
+    VkImage srcImage = rt_Color->pRT->image;
 
-    vk_ScopedPass passBlit(cmd, "Blit rt_Generic_0 -> Swapchain Backbuffer", vk_colors::PostProcess);
+    vk_ScopedPass passBlit(cmd, "Blit rt_Color -> Swapchain Backbuffer", vk_colors::PostProcess);
 
     vk_TransitionImageLayout(cmd, srcImage, VK_IMAGE_ASPECT_COLOR_BIT,
-        rt_Generic_0->pRT->currentLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        rt_Color->pRT->currentLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
         VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
         VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-    rt_Generic_0->pRT->currentLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    rt_Color->pRT->currentLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 
     vk_TransitionImageLayout(cmd, swapchainImage, VK_IMAGE_ASPECT_COLOR_BIT,
         VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -1726,14 +2076,12 @@ void vk_EnsureRenderPassActive(VkCommandBuffer cmd)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// phase_gamma_correct — snapshot swapchain → rt_GammaScratch, apply:
-//   (1) menu-driven tonemap correction (r__exposure/r__gamma/r__saturation), and
-//   (2) console-only hardware-ramp correction (rs_c_gamma/brightness/contrast)
-// via fullscreen quad → rt_Generic_0, blit back to swapchain. Mirrors DX11's
-// combine_2 img_corrections() + IDXGIOutput::SetGammaControl, since Vulkan has
-// neither a tonemap-combine stage nor a hardware gamma ramp. Must run AFTER
-// world+UI have composited into the swapchain image, and BEFORE the
-// PRESENT_SRC_KHR transition.
+// phase_gamma_correct — snapshot swapchain → rt_GammaScratch, apply console-only
+// hardware-ramp correction (rs_c_gamma/brightness/contrast) via fullscreen quad
+// → rt_Generic_0, blit back to swapchain. Mirrors DX11's IDXGIOutput::SetGammaControl
+// (Vulkan has no hardware gamma ramp). Menu-driven r__exposure/r__gamma/r__saturation
+// are handled natively in combine_2's img_corrections(). Must run AFTER world+UI
+// have composited into the swapchain image, and BEFORE PRESENT_SRC_KHR transition.
 // ─────────────────────────────────────────────────────────────────────────────
 void CRenderTarget::phase_gamma_correct(VkCommandBuffer cmd, VkImage swapchainImage)
 {
@@ -1741,8 +2089,7 @@ void CRenderTarget::phase_gamma_correct(VkCommandBuffer cmd, VkImage swapchainIm
     // and avoids the extra blit+draw cost for players who never touch the sliders.
     const float kEps = 0.001f;
     const bool rampNeutral = fabsf(m_fGamma - 1.f) < kEps && fabsf(m_fBrightness - 1.f) < kEps && fabsf(m_fContrast - 1.f) < kEps;
-    const bool tonemapNeutral = fabsf(ps_r2_img_exposure - 1.f) < kEps && fabsf(ps_r2_img_gamma - 1.f) < kEps && fabsf(ps_r2_img_saturation - 1.f) < kEps;
-    if (rampNeutral && tonemapNeutral)
+    if (rampNeutral)
         return;
 
     if (!s_gamma_correct || !rt_GammaScratch || !rt_GammaScratch->pRT) return;
@@ -1807,10 +2154,6 @@ void CRenderTarget::phase_gamma_correct(VkCommandBuffer cmd, VkImage swapchainIm
     Fvector4 params;
     params.set(m_fGamma, m_fBrightness, m_fContrast, 0.f);
     RCache.set_c("gamma_correct_params", params);
-
-    Fvector4 imgParams;
-    imgParams.set(ps_r2_img_exposure, ps_r2_img_gamma, ps_r2_img_saturation, 0.f);
-    RCache.set_c("img_corrections_params", imgParams);
     RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 
     if (m_bRenderingPassActive)
