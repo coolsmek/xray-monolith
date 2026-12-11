@@ -911,6 +911,9 @@ void CDSGraphManager::r_dsgraph_capture_dynamic(CObject* O)
 				if (i_mask[CDSGraphManager::fl_normal] && !RImplementation.HOM.visible(spatial->spatial.sphere))
 					continue;
 
+				if (spatial->spatial.sphere.R < i_min_caster_radius)
+					continue;
+
 #if	RENDER==R_R1
 				if ((spatial->spatial.type & STYPE_GLOW))
 				{

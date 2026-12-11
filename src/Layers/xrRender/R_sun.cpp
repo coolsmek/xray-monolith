@@ -84,7 +84,8 @@ Fvector3 wform(Fmatrix& m, Fvector3 const& v)
 
 void CRender::init_cacades()
 {
-	u32 cascade_count = 3;
+	const bool use_4th = (ps_r2_sun_cascade_ext != 0);
+	u32 cascade_count = use_4th ? 4 : 3;
 	m_sun_cascades.resize(cascade_count);
 
 	float fBias = -0.0000025f;
@@ -93,11 +94,20 @@ void CRender::init_cacades()
 	m_sun_cascades[0].size = ps_ssfx_shadow_cascades.x; //20
 	m_sun_cascades[0].bias = m_sun_cascades[0].size * fBias;
 
+	m_sun_cascades[1].reset_chain = false;
 	m_sun_cascades[1].size = ps_ssfx_shadow_cascades.y; //40
 	m_sun_cascades[1].bias = m_sun_cascades[1].size * fBias;
 
+	m_sun_cascades[2].reset_chain = false;
 	m_sun_cascades[2].size = ps_ssfx_shadow_cascades.z; //160
 	m_sun_cascades[2].bias = m_sun_cascades[2].size * fBias;
+
+	if (use_4th)
+	{
+		m_sun_cascades[3].reset_chain = false;
+		m_sun_cascades[3].size = ps_r2_sun_cascade_far_size; //600
+		m_sun_cascades[3].bias = m_sun_cascades[3].size * fBias;
+	}
 
 	// 	for( u32 i = 0; i < cascade_count; ++i )
 	// 	{
@@ -131,6 +141,7 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 	xr_vector<Fplane> cull_planes;
 	Fvector3& cull_COP = cascade.cull_COP;
 	Fmatrix& cull_xform = cascade.cull_xform;
+	float effective_bias = cascade.bias;
 
 	{
 		PROF_EVENT("Render Cascade: Prepass");
@@ -211,8 +222,47 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 			float dist = light_top_plane.classify(Device.vCameraPosition);
 
 			float map_size = cascade.size;
+			if (ps_r2_sun_cascade_ext)
+			{
+				// Ensure the ortho near plane stays behind the cascade when looking toward a low sun
+				float min_dist = map_size + 100.f;
+				if (dist < min_dist)
+				{
+					L_pos.mad(L_dir, -(min_dist - dist));
+					mdir_View.build_camera_dir(L_pos, L_dir, L_up);
+					light_cuboid.light_ray.P = L_pos;
+					light_top_plane.build_unit_normal(L_pos, L_dir);
+					dist = light_top_plane.classify(Device.vCameraPosition);
+				}
+			}
+
+			float z_past_cam = map_size;
+			if (ps_r2_sun_cascade_ext)
+			{
+				float sin_e = _max(_abs(L_dir.y), 0.35f);
+				float cos_e = _sqrt(_max(0.f, 1.f - sin_e * sin_e));
+				float elev_factor = _min(ps_r2_sun_cascade_z_scale_max, _max(1.0f, cos_e / sin_e));
+				z_past_cam = map_size * elev_factor;
+			}
+
+			float z_far = dist + z_past_cam;
+			if (pOutdoorSector && pOutdoorSector->root())
+			{
+				const Fbox& level_box = pOutdoorSector->root()->vis.box;
+				float cam_above_ground = _max(0.f, Device.vCameraPosition.y - level_box.min.y);
+				z_far = _max(z_far, dist + z_past_cam + cam_above_ground * _abs(L_dir.y));
+			}
+
+			if (ps_r2_sun_cascade_ext)
+			{
+				// Keep physical depth bias (in meters) constant as z_far widens
+				const float nominal_z_range = 500.f + map_size;
+				const float actual_z_range = _max(1.f, z_far - 0.1f);
+				effective_bias = cascade.bias * (nominal_z_range / actual_z_range);
+			}
+
 			D3DXMatrixOrthoOffCenterLH((D3DXMATRIX*)&mdir_Project, -map_size * 0.5f, map_size * 0.5f, -map_size * 0.5f,
-																map_size * 0.5f, 0.1, dist + map_size);
+																map_size * 0.5f, 0.1, z_far);
 
 			// build viewport xform
 			float view_dim = float(o.smapsize);
@@ -298,6 +348,20 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 			for (u32 p = 0; p < cull_planes.size(); p++)
 				cull_frustum._add(cull_planes[p]);
 
+			if (ps_r2_sun_cascade_ext && cull_planes.size() + 2 <= FRUSTUM_MAXPLANES)
+			{
+				// Cap the ortho prism to the actual [0.1, z_far] light-space depth range
+				Fplane p_near, p_far;
+				Fvector pt_near, pt_far, neg_dir;
+				neg_dir.invert(L_dir);
+				pt_near.mad(cam_shifted, L_dir, 0.1f);
+				pt_far.mad(cam_shifted, L_dir, z_far);
+				p_near.build_unit_normal(pt_near, neg_dir);
+				p_far.build_unit_normal(pt_far, L_dir);
+				cull_frustum._add(p_near);
+				cull_frustum._add(p_far);
+			}
+
 			{
 				Fvector cam_proj = Device.vCameraPosition;
 				const float align_aim_step_coef = 4.f;
@@ -366,9 +430,15 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 	}
 
 	// Begin SMAP-render
+	const bool far_perf_cascade = ps_r2_sun_cascade_ext && cascade_ind >= u32(ps_r2_sun_cascade_cull_from);
     {
         PROF_EVENT("Render Cascade: SMAP traverse");
         phase = PHASE_SMAP;
+		// Drop casters smaller than N shadow-map texels in diameter
+		cascade.GMCascade.i_min_caster_radius = far_perf_cascade
+			? 0.5f * ps_r2_sun_cascade_min_caster_texels * cascade.size / float(o.smapsize)
+			: 0.f;
+		cascade.GMCascade.i_skip_lod_children = far_perf_cascade && !!ps_r2_sun_cascade_skip_far_lods;
         cascade.GMCascade.traverse(pOutdoorSector, cascade.cull_frustum, cascade.cull_COP, cascade.cull_xform);
         cascade.GMCascade.r_dsgraph_capture(false, true);
     }
@@ -399,7 +469,7 @@ void CRender::render_sun_cascade(u32 cascade_ind)
                 }
 
                 fuckingsun->X.D.transluent = FALSE;
-                if (bForward_Shadows)
+                if (bForward_Shadows && !(far_perf_cascade && ps_r2_sun_cascade_skip_tsh))
                 {
                     fuckingsun->X.D.transluent = TRUE;
                     Target->phase_smap_direct_tsh(fuckingsun, SE_SUN_FAR);
@@ -432,13 +502,13 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 
 	if (cascade_ind == 0)
 		Target->accum_direct_cascade(SE_SUN_NEAR, cascade.xform, cascade.xform,
-		                             cascade.bias);
+		                             effective_bias);
 	else if (cascade_ind < m_sun_cascades.size() - 1)
 		Target->accum_direct_cascade(SE_SUN_MIDDLE, cascade.xform,
-		                             m_sun_cascades[cascade_ind - 1].xform, cascade.bias);
+		                             m_sun_cascades[cascade_ind - 1].xform, effective_bias);
 	else
 		Target->accum_direct_cascade(SE_SUN_FAR, cascade.xform,
-		                             m_sun_cascades[cascade_ind - 1].xform, cascade.bias);
+		                             m_sun_cascades[cascade_ind - 1].xform, effective_bias);
 
 	// Restore XForms
 	RCache.set_xform_world(Fidentity);

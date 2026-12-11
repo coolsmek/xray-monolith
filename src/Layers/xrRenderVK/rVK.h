@@ -314,7 +314,7 @@ public:
     virtual void add_SkeletonWallmark(intrusive_ptr<CSkeletonWallmark> wm);
     virtual void add_SkeletonWallmark(const Fmatrix* xf, CKinematics* obj, ref_shader& sh, const Fvector& start, const Fvector& dir, float size);
     virtual void add_SkeletonWallmark(const Fmatrix* xf, IKinematics* obj, IWallMarkArray* pArray, const Fvector& start, const Fvector& dir, float size);
-    virtual u32 active_phase()                                          { return 0; }
+    virtual u32 active_phase()                                          { return phase; } //Swartz: actor shadow
     virtual void RenderToTarget(RRT target);
     void FlushAndCloseUIPass();   // VK: end active pass + clear RT/ZB slots
 

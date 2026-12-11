@@ -278,6 +278,8 @@ void CDSGraphManager::r_dsgraph_insert_static(dxRender_Visual *pVisual)
 		return;
 	}
 	m_static_seen.insert(pVisual);
+	if (pVisual->vis.sphere.R < i_min_caster_radius && !pVisual->flags.test(IRenderVisualFlags::eIgnoreOptimization))
+		return;
 	if (PortalTraverseDbg_Enabled())
 	{
 		PortalTraverseDebugStats& dbg = PortalTraverseDbg_Get();
@@ -581,6 +583,8 @@ void CDSGraphManager::add_Static(IRenderVisual* piVisual, CFrustum& frustum, u32
 
 	// Check frustum visibility and calculate distance to visual's center
 	vis_data& vis = pVisual->vis;
+	if (vis.sphere.R < i_min_caster_radius)
+		return;
 	EFC_Visible VIS = frustum.testSAABB(vis.sphere.P, vis.sphere.R, vis.box.data(), planes);
 
 	if (fcvNone == VIS)
@@ -623,7 +627,7 @@ void CDSGraphManager::add_Static(IRenderVisual* piVisual, CFrustum& frustum, u32
 		}
 
 #if RENDER!=R_R1
-		if (ssa > r_ssaLOD_B || i_mask[CDSGraphManager::fl_shmap])//phase shmap
+		if (ssa > r_ssaLOD_B || (i_mask[CDSGraphManager::fl_shmap] && !i_skip_lod_children))//phase shmap
 #else
 		if (ssa > r_ssaLOD_B)
 #endif
@@ -656,6 +660,8 @@ void CDSGraphManager::add_Static_MultiFrustum(IRenderVisual* piVisual, const xr_
 
 	// Check visibility against all active frustums and propagate per-frustum masks.
 	vis_data& vis = pVisual->vis;
+	if (vis.sphere.R < i_min_caster_radius)
+		return;
 	bool anyVisible = false;
 	bool hasFullyVisibleFrustum = false;
 	xr_vector<u32> childMasks;
@@ -735,7 +741,7 @@ void CDSGraphManager::add_Static_MultiFrustum(IRenderVisual* piVisual, const xr_
 		}
 
 #if RENDER!=R_R1
-		if (ssa > r_ssaLOD_B || i_mask[CDSGraphManager::fl_shmap])//phase shmap
+		if (ssa > r_ssaLOD_B || (i_mask[CDSGraphManager::fl_shmap] && !i_skip_lod_children))//phase shmap
 #else
 		if (ssa > r_ssaLOD_B)
 #endif
@@ -755,6 +761,9 @@ void CDSGraphManager::add_Static_MultiFrustum(IRenderVisual* piVisual, const xr_
 
 void CDSGraphManager::add_leaf_Static(dxRender_Visual* pVisual)
 {
+	if (pVisual->vis.sphere.R < i_min_caster_radius)
+		return;
+
 #if RENDER!=R_R1
 	if (i_mask[CDSGraphManager::fl_normal])//phase normal
 #endif
@@ -785,7 +794,7 @@ void CDSGraphManager::add_leaf_Static(dxRender_Visual* pVisual)
 		}
 
 #if RENDER!=R_R1
-		if (ssa > r_ssaLOD_B || i_mask[CDSGraphManager::fl_shmap])//phase shmap
+		if (ssa > r_ssaLOD_B || (i_mask[CDSGraphManager::fl_shmap] && !i_skip_lod_children))//phase shmap
 #else
 		if (ssa > r_ssaLOD_B)
 #endif

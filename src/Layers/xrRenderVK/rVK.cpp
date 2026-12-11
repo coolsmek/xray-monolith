@@ -1005,6 +1005,7 @@ void CRender::Render()
         {
             Target->accum_direct(0);
         }
+        phase = PHASE_NORMAL;
     }
     if (rperf) msShadow = tPass.GetElapsed_sec()*1000.f;
 

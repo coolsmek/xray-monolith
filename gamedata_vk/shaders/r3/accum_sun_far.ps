@@ -59,18 +59,19 @@ float4 main ( v2p_volume I ) : SV_Target
 	float4 	PS	= mul( m_shadow, P4 );
 	float 	s 	= sunmask( P4 );
 
-			s *= shadow( PS );
+	float3 	ps_ndc	= PS.xyz / PS.w;
+	float 	sh		= ( ps_ndc.z > 0.0 && ps_ndc.z < 1.0 ) ? shadow( PS ) : 1.0;
 
-	// Far edge fading code
-	float2 	tc_f	= (PS.xy/PS.w)-float2(0.5,0.5);
-			// Fade only fron edges
-			tc_f 	*= step( -dot( tc_f, view_shadow_proj.xy ), 0 );
-			tc_f	= abs( tc_f );
-	float 	border 	= 0.4;
-	float 	fac_x 	= 1.0-saturate( ( tc_f.x - border )/(0.5-border));
-	float 	fac_y 	= 1.0-saturate( ( tc_f.y - border )/(0.5-border));
-	
-	s += ((1.0-s)*(1.0-fac_x*fac_y));
+	// Far edge fading code (smoothly fade all 4 XY borders and near/far Z bounds to unshadowed)
+	float2 	tc_f		= abs( ps_ndc.xy - float2(0.5, 0.5) );
+	float 	border 		= 0.4;
+	float 	fac_x 		= 1.0 - saturate( ( tc_f.x - border ) / ( 0.5 - border ) );
+	float 	fac_y 		= 1.0 - saturate( ( tc_f.y - border ) / ( 0.5 - border ) );
+	float 	fac_z_near 	= saturate( ps_ndc.z / 0.05 );
+	float 	fac_z_far 	= 1.0 - saturate( ( ps_ndc.z - 0.85 ) / 0.15 );
+
+	sh = lerp( 1.0, sh, fac_x * fac_y * fac_z_near * fac_z_far );
+	s *= sh;
 	//\ Far edge fading code
 
 	return 		blend( Ldynamic_color * light * s/*float4( 1.f, 0.2f, 0.2f, 1.f)*/, I.tc );

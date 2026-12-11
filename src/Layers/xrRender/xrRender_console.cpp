@@ -468,6 +468,13 @@ Fvector4 ps_ssfx_rain_3 = { 0.5f, 1.0f, 0.0f, 0.0f }; // Alpha, Refraction ( Spl
 Fvector4 ps_ssfx_rain_drops_setup = { 2500, 15, 0.0f, 0.0f };
 
 Fvector3 ps_ssfx_shadow_cascades = { 20, 40, 160 };
+int ps_r2_sun_cascade_ext = 1;
+float ps_r2_sun_cascade_far_size = 600.f;
+float ps_r2_sun_cascade_min_caster_texels = 4.f;
+int ps_r2_sun_cascade_cull_from = 2;
+int ps_r2_sun_cascade_skip_tsh = 1;
+int ps_r2_sun_cascade_skip_far_lods = 1;
+float ps_r2_sun_cascade_z_scale_max = 1.5f;
 Fvector4 ps_ssfx_grass_shadows = { .0f, .35f, 30.0f, .0f };
 
 Fvector4 ps_ssfx_grass_interactive = { .0f, .0f, 2000.0f, 1.0f };
@@ -552,7 +559,7 @@ class CCC_ssfx_cascades : public CCC_Vector3
 public:
 	void apply()
 	{
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 		RImplementation.init_cacades();
 #endif
 	}
@@ -571,6 +578,32 @@ public:
 	{
 		CCC_Vector3::Status(S);
 		apply();
+	}
+};
+
+class CCC_sun_cascade_ext : public CCC_Integer
+{
+public:
+	CCC_sun_cascade_ext(LPCSTR N, int* V, int _min = 0, int _max = 1) : CCC_Integer(N, V, _min, _max) {}
+	virtual void Execute(LPCSTR args)
+	{
+		CCC_Integer::Execute(args);
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
+		RImplementation.init_cacades();
+#endif
+	}
+};
+
+class CCC_sun_cascade_far_size : public CCC_Float
+{
+public:
+	CCC_sun_cascade_far_size(LPCSTR N, float* V, float _min = 100.f, float _max = 1000.f) : CCC_Float(N, V, _min, _max) {}
+	virtual void Execute(LPCSTR args)
+	{
+		CCC_Float::Execute(args);
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
+		RImplementation.init_cacades();
+#endif
 	}
 };
 
@@ -1449,7 +1482,14 @@ void xrRender_initconsole()
 	CMD4(CCC_Vector4, "ssfx_rain_3", &ps_ssfx_rain_3, Fvector4().set(0, 0, 0, 0), Fvector4().set(1, 10, 10, 10));
 
 	CMD4(CCC_Vector4, "ssfx_grass_shadows", &ps_ssfx_grass_shadows, Fvector4().set(0, 0, 0, 0), Fvector4().set(3, 1, 100, 100));
-	CMD4(CCC_ssfx_cascades, "ssfx_shadow_cascades", &ps_ssfx_shadow_cascades, Fvector3().set(1.0f, 1.0f, 1.0f), Fvector3().set(300, 300, 300));
+	CMD4(CCC_ssfx_cascades, "ssfx_shadow_cascades", &ps_ssfx_shadow_cascades, Fvector3().set(1.0f, 1.0f, 1.0f), Fvector3().set(300, 300, 600));
+	CMD4(CCC_sun_cascade_ext, "r2_sun_cascade_ext", &ps_r2_sun_cascade_ext, 0, 1);
+	CMD4(CCC_sun_cascade_far_size, "r2_sun_cascade_far_size", &ps_r2_sun_cascade_far_size, 100.f, 1000.f);
+	CMD4(CCC_Float, "r2_sun_cascade_min_caster_texels", &ps_r2_sun_cascade_min_caster_texels, 0.f, 16.f);
+	CMD4(CCC_Integer, "r2_sun_cascade_cull_from", &ps_r2_sun_cascade_cull_from, 1, 3);
+	CMD4(CCC_Integer, "r2_sun_cascade_skip_tsh", &ps_r2_sun_cascade_skip_tsh, 0, 1);
+	CMD4(CCC_Integer, "r2_sun_cascade_skip_far_lods", &ps_r2_sun_cascade_skip_far_lods, 0, 1);
+	CMD4(CCC_Float, "r2_sun_cascade_z_scale_max", &ps_r2_sun_cascade_z_scale_max, 1.f, 3.f);
 
 	CMD4(CCC_Vector4, "ssfx_grass_interactive", &ps_ssfx_grass_interactive, Fvector4().set(0, 0, 0, 0), Fvector4().set(1, 15, 5000, 1));
 	CMD4(CCC_Vector4, "ssfx_int_grass_params_1", &ps_ssfx_int_grass_params_1, Fvector4().set(0, 0, 0, 0), Fvector4().set(5, 5, 5, 60));

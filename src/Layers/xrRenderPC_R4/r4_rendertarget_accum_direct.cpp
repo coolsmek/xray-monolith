@@ -534,12 +534,22 @@ void CRenderTarget::accum_direct_cascade(u32 sub_phase, Fmatrix& xform, Fmatrix&
 			m_clouds_shadow.mulA_44(m_xform);
 		}
 
+		const bool b_far_fullscreen = (sub_phase == SE_SUN_FAR) && !ps_r2_ls_flags_ext.is(R2FLAGEXT_SUN_ZCULLING);
+
 		// Compute textgen texture for pixel shader, for possitions texture.
 		Fmatrix m_Texgen;
 		m_Texgen.identity();
 		RCache.xforms.set_W(m_Texgen);
-		RCache.xforms.set_V(Device.mView);
-		RCache.xforms.set_P(Device.mProject);
+		if (b_far_fullscreen)
+		{
+			RCache.xforms.set_V(Fidentity);
+			RCache.xforms.set_P(Fidentity);
+		}
+		else
+		{
+			RCache.xforms.set_V(Device.mView);
+			RCache.xforms.set_P(Device.mProject);
+		}
 		u_compute_texgen_screen(m_Texgen);
 
 
@@ -552,7 +562,27 @@ void CRenderTarget::accum_direct_cascade(u32 sub_phase, Fmatrix& xform, Fmatrix&
 		j1.set(scale_X, scale_X).add(offset);
 
 		// Fill vertex buffer
-		u32 i_offset;
+		u32 i_offset = 0;
+		u32 v_count = 8;
+		u32 p_count = 16;
+		if (b_far_fullscreen)
+		{
+			static const u16 quad_indices[6] = { 0, 1, 2, 0, 2, 3 };
+			u16* pib = RCache.Index.Lock(6, i_offset);
+			CopyMemory(pib, quad_indices, sizeof(quad_indices));
+			RCache.Index.Unlock(6);
+
+			Fvector4* pv = (Fvector4*)RCache.Vertex.Lock(4, g_combine_cuboid.stride(), Offset);
+			pv->set(-1.f, -1.f, 0.f, 1.f); pv++;
+			pv->set(-1.f,  1.f, 0.f, 1.f); pv++;
+			pv->set( 1.f,  1.f, 0.f, 1.f); pv++;
+			pv->set( 1.f, -1.f, 0.f, 1.f); pv++;
+			RCache.Vertex.Unlock(4, g_combine_cuboid.stride());
+
+			v_count = 4;
+			p_count = 2;
+		}
+		else
 		{
 			u16* pib = RCache.Index.Lock(sizeof(facetable) / sizeof(u16), i_offset);
 			CopyMemory(pib, &facetable, sizeof(facetable));
@@ -573,8 +603,11 @@ void CRenderTarget::accum_direct_cascade(u32 sub_phase, Fmatrix& xform, Fmatrix&
 
 			for (u32 i = 0; i < ver_count; ++i)
 			{
+				Fvector3 c = corners[i];
+				if (ps_r2_sun_cascade_ext && c.z < 0.99f)
+					c.z = 0.0f;
 				Fvector3 tmp_vec;
-				inv_XDcombine.transform(tmp_vec, corners[i]);
+				inv_XDcombine.transform(tmp_vec, c);
 				pv->set(tmp_vec.x, tmp_vec.y, tmp_vec.z, 1);
 				pv++;
 			}
@@ -585,6 +618,8 @@ void CRenderTarget::accum_direct_cascade(u32 sub_phase, Fmatrix& xform, Fmatrix&
 
 		// setup
 		RCache.set_Element(s_accum_direct->E[uiElementIndex]);
+		if (b_far_fullscreen)
+			RCache.set_CullMode(CULL_NONE);
 		RCache.set_c("m_texgen", m_Texgen);
 		RCache.set_c("Ldynamic_dir", L_dir.x, L_dir.y, L_dir.z, 0);
 		RCache.set_c("Ldynamic_color", L_clr.x, L_clr.y, L_clr.z, L_spec);
@@ -599,7 +634,10 @@ void CRenderTarget::accum_direct_cascade(u32 sub_phase, Fmatrix& xform, Fmatrix&
 			m_shadow.transform_dir(view_viewspace);
 			Fvector4 view_projlightspace;
 			view_projlightspace.set(view_viewspace.x, view_viewspace.y, 0, 0);
-			view_projlightspace.normalize();
+			if (view_projlightspace.magnitude() > EPS)
+				view_projlightspace.normalize();
+			else
+				view_projlightspace.set(0, 1, 0, 0);
 
 			RCache.set_c("view_shadow_proj", view_projlightspace);
 		}
@@ -664,7 +702,7 @@ void CRenderTarget::accum_direct_cascade(u32 sub_phase, Fmatrix& xform, Fmatrix&
 			//RCache.set_Stencil	(TRUE,D3DCMP_LESSEQUAL,dwLightMarkerID,0xff,0x00);
 			RCache.set_Stencil(TRUE, D3DCMP_LESSEQUAL, dwLightMarkerID, 0xff, st_mask, D3DSTENCILOP_KEEP, st_pass,
 			                   D3DSTENCILOP_KEEP);
-			RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 8, 0, 16);
+			RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, v_count, i_offset, p_count);
 		}
 		else
 		{
@@ -672,7 +710,7 @@ void CRenderTarget::accum_direct_cascade(u32 sub_phase, Fmatrix& xform, Fmatrix&
 			//RCache.set_Stencil	(TRUE,D3DCMP_EQUAL,dwLightMarkerID,0xff,0x00);
 			RCache.set_Stencil(TRUE, D3DCMP_EQUAL, dwLightMarkerID, 0xff, st_mask, D3DSTENCILOP_KEEP, st_pass,
 			                   D3DSTENCILOP_KEEP);
-			RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 8, 0, 16);
+			RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, v_count, i_offset, p_count);
 
 			// per sample
 			if (RImplementation.o.dx10_msaa_opt)
@@ -690,7 +728,7 @@ void CRenderTarget::accum_direct_cascade(u32 sub_phase, Fmatrix& xform, Fmatrix&
 				RCache.set_Stencil(TRUE, D3DCMP_EQUAL, dwLightMarkerID | 0x80, 0xff, st_mask, D3DSTENCILOP_KEEP,
 				                   st_pass, D3DSTENCILOP_KEEP);
 				RCache.set_CullMode(CULL_NONE);
-				RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 8, 0, 16);
+				RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, v_count, i_offset, p_count);
 			}
 			else
 			{
@@ -709,7 +747,7 @@ void CRenderTarget::accum_direct_cascade(u32 sub_phase, Fmatrix& xform, Fmatrix&
 					                   st_pass, D3DSTENCILOP_KEEP);
 					RCache.set_CullMode(CULL_NONE);
 					StateManager.SetSampleMask(u32(1) << i);
-					RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 8, 0, 16);
+					RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, v_count, i_offset, p_count);
 				}
 				StateManager.SetSampleMask(0xffffffff);
 			}
@@ -1269,15 +1307,24 @@ void CRenderTarget::accum_direct_volumetric(u32 sub_phase, const u32 Offset, con
 		// setup
 		//RCache.set_Element			(s_accum_direct_volumetric->E[sub_phase]);
 		RCache.set_Element(Element);
-		RCache.set_CullMode(CULL_CCW);
+		const bool b_vol_fullscreen = (sub_phase == SE_SUN_FAR);
+		RCache.set_CullMode(b_vol_fullscreen ? CULL_NONE : CULL_CCW);
 		//		RCache.set_c				("Ldynamic_dir",		L_dir.x,L_dir.y,L_dir.z,0 );
 		RCache.set_c("Ldynamic_color", L_clr.x, L_clr.y, L_clr.z, 0);
 		RCache.set_c("m_shadow", mShadow);
 		Fmatrix m_Texgen;
 		m_Texgen.identity();
 		RCache.xforms.set_W(m_Texgen);
-		RCache.xforms.set_V(Device.mView);
-		RCache.xforms.set_P(Device.mProject);
+		if (b_vol_fullscreen)
+		{
+			RCache.xforms.set_V(Fidentity);
+			RCache.xforms.set_P(Fidentity);
+		}
+		else
+		{
+			RCache.xforms.set_V(Device.mView);
+			RCache.xforms.set_P(Device.mProject);
+		}
 		u_compute_texgen_screen(m_Texgen);
 
 		RCache.set_c("m_texgen", m_Texgen);
@@ -1335,7 +1382,27 @@ void CRenderTarget::accum_direct_volumetric(u32 sub_phase, const u32 Offset, con
 		// setup stencil: we have to draw to both lit and unlit pixels
 		//RCache.set_Stencil			(TRUE,D3DCMP_LESSEQUAL,dwLightMarkerID,0xff,0x00);
 		//if( ! RImplementation.o.dx10_msaa )
-		RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 8, 0, 16);
+		if (b_vol_fullscreen)
+		{
+			static const u16 quad_indices[6] = { 0, 1, 2, 0, 2, 3 };
+			u32 vol_i_offset = 0;
+			u16* pib = RCache.Index.Lock(6, vol_i_offset);
+			CopyMemory(pib, quad_indices, sizeof(quad_indices));
+			RCache.Index.Unlock(6);
+
+			u32 vol_v_offset = 0;
+			Fvector4* pv = (Fvector4*)RCache.Vertex.Lock(4, g_combine_cuboid.stride(), vol_v_offset);
+			pv->set(-1.f, -1.f, 0.f, 1.f); pv++;
+			pv->set(-1.f,  1.f, 0.f, 1.f); pv++;
+			pv->set( 1.f,  1.f, 0.f, 1.f); pv++;
+			pv->set( 1.f, -1.f, 0.f, 1.f); pv++;
+			RCache.Vertex.Unlock(4, g_combine_cuboid.stride());
+
+			RCache.set_Geometry(g_combine_cuboid);
+			RCache.Render(D3DPT_TRIANGLELIST, vol_v_offset, 0, 4, vol_i_offset, 2);
+		}
+		else
+			RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 8, 0, 16);
 		/*
 	 else 
 	 {

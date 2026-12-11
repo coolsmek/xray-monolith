@@ -120,8 +120,9 @@ CRenderTarget::CRenderTarget()
         rt_LUM_pool[it].create(rtName, 1, 1, D3DFMT_R32F);
     }
 
-    rt_smap_surf.create (r2_RT_smap_surf,  2048, 2048, D3DFMT_R32F);
-    rt_smap_depth.create(r2_RT_smap_depth, 2048, 2048, D3DFMT_D24X8);
+    const u32 smap_size = RImplementation.o.smapsize ? (u32)RImplementation.o.smapsize : 2048u;
+    rt_smap_surf.create (r2_RT_smap_surf,  smap_size, smap_size, D3DFMT_R32F);
+    rt_smap_depth.create(r2_RT_smap_depth, smap_size, smap_size, D3DFMT_D24X8);
     rt_smap_depth_minmax.create(r2_RT_smap_depth_minmax, 4, 4, D3DFMT_R32F);
 
     t_dummy_material = dxRenderDeviceRender::Instance().Resources->_CreateTexture(r2_material);
@@ -1712,15 +1713,25 @@ void CRenderTarget::accum_direct_cascade(u32 sub_phase, const Fmatrix& xf, const
         m_clouds_shadow.mulA_44(m_xform);
     }
 
-    // Compute texgen matrix for screen-space UV projection of the 3D cascade cuboid
+    const bool b_far_fullscreen = (sub_phase == SE_SUN_FAR) && !ps_r2_ls_flags_ext.is(R2FLAGEXT_SUN_ZCULLING);
+
+    // Compute texgen matrix for screen-space UV projection
     Fmatrix m_Texgen;
     m_Texgen.identity();
     RCache.set_xform_world(m_Texgen);
-    RCache.set_xform_view(Device.mView);
-    RCache.set_xform_project(Device.mProject);
+    if (b_far_fullscreen)
+    {
+        RCache.set_xform_view(Fidentity);
+        RCache.set_xform_project(Fidentity);
+    }
+    else
+    {
+        RCache.set_xform_view(Device.mView);
+        RCache.set_xform_project(Device.mProject);
+    }
     u_compute_texgen_screen(m_Texgen);
 
-    // Build 3D cascade frustum cuboid (matches DX11 r4_rendertarget_accum_direct.cpp)
+    // Build 3D cascade frustum cuboid (or fullscreen quad for SE_SUN_FAR without z-culling)
     static const Fvector3 cuboid_corners[8] = {
         {-1, -1, 0.7f}, {-1, -1, +1.0f},
         {-1, +1, +1.0f}, {-1, +1, 0.7f},
@@ -1737,6 +1748,26 @@ void CRenderTarget::accum_direct_cascade(u32 sub_phase, const Fmatrix& xf, const
     };
 
     u32 i_offset = 0;
+    u32 v_count = 8;
+    u32 p_count = 16;
+    if (b_far_fullscreen)
+    {
+        static const u16 quad_indices[6] = { 0, 1, 2, 0, 2, 3 };
+        u16* pib = RCache.Index.Lock(6, i_offset);
+        CopyMemory(pib, quad_indices, sizeof(quad_indices));
+        RCache.Index.Unlock(6);
+
+        Fvector4* pv = (Fvector4*)RCache.Vertex.Lock(4, g_combine_cuboid.stride(), Offset);
+        pv->set(-1.f, -1.f, 0.f, 1.f); pv++;
+        pv->set(-1.f,  1.f, 0.f, 1.f); pv++;
+        pv->set( 1.f,  1.f, 0.f, 1.f); pv++;
+        pv->set( 1.f, -1.f, 0.f, 1.f); pv++;
+        RCache.Vertex.Unlock(4, g_combine_cuboid.stride());
+
+        v_count = 4;
+        p_count = 2;
+    }
+    else
     {
         u16* pib = RCache.Index.Lock(sizeof(cuboid_facetable) / sizeof(u16), i_offset);
         CopyMemory(pib, &cuboid_facetable, sizeof(cuboid_facetable));
@@ -1753,8 +1784,11 @@ void CRenderTarget::accum_direct_cascade(u32 sub_phase, const Fmatrix& xf, const
 
         for (u32 i = 0; i < ver_count; ++i)
         {
+            Fvector3 c = cuboid_corners[i];
+            if (ps_r2_sun_cascade_ext && c.z < 0.99f)
+                c.z = 0.0f;
             Fvector3 tmp_vec;
-            inv_XDcombine.transform(tmp_vec, cuboid_corners[i]);
+            inv_XDcombine.transform(tmp_vec, c);
             pv->set(tmp_vec.x, tmp_vec.y, tmp_vec.z, 1.f);
             pv++;
         }
@@ -1766,7 +1800,7 @@ void CRenderTarget::accum_direct_cascade(u32 sub_phase, const Fmatrix& xf, const
 
     RCache.set_Geometry(g_combine_cuboid);
     RCache.set_Element(s_accum_direct->E[sub_phase]);
-    RCache.set_CullMode(CULL_CCW);
+    RCache.set_CullMode(b_far_fullscreen ? CULL_NONE : CULL_CCW);
     RCache.set_Z(TRUE);
     RCache.set_ZWrite(FALSE);
 
@@ -1786,7 +1820,10 @@ void CRenderTarget::accum_direct_cascade(u32 sub_phase, const Fmatrix& xf, const
         m_shadow_adj.transform_dir(view_viewspace);
         Fvector4 view_projlightspace;
         view_projlightspace.set(view_viewspace.x, view_viewspace.y, 0, 0);
-        view_projlightspace.normalize();
+        if (view_projlightspace.magnitude() > EPS)
+            view_projlightspace.normalize();
+        else
+            view_projlightspace.set(0, 1, 0, 0);
 
         RCache.set_c("view_shadow_proj", view_projlightspace);
     }
@@ -1803,7 +1840,7 @@ void CRenderTarget::accum_direct_cascade(u32 sub_phase, const Fmatrix& xf, const
 
     RCache.set_Stencil(TRUE, D3DCMP_EQUAL, dwLightMarkerID, 0xff, st_mask,
                        D3DSTENCILOP_KEEP, st_pass, D3DSTENCILOP_KEEP);
-    RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 8, i_offset, 16);
+    RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, v_count, i_offset, p_count);
 
     // 3. Dedicated HUD Lighting Phase (SE_SUN_NEAR only)
     if (SE_SUN_NEAR == sub_phase)

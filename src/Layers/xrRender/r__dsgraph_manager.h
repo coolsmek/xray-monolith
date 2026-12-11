@@ -18,6 +18,8 @@ public:
 	u32										i_options;		// input:	culling options
 	u32										i_doptions;
 	Fvector									i_vBase;		// input:	"view" point
+	float									i_min_caster_radius = 0.f;	// input:	shadow-pass cull for small casters (0 = off)
+	bool									i_skip_lod_children = false;	// input:	shadow-pass skip distant MT_LOD full-detail expansion
 	CFrustum								i_frustum;		// input:	"view" frustum
 	Fmatrix									i_mXFORM;		// input:	4x4 xform
 	CSector* i_start;		// input:	starting point
