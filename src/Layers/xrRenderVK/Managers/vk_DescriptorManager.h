@@ -99,6 +99,10 @@ public:
     // Returns the current dynamic uniform buffer
     VkBuffer GetCurrentDynamicBuffer() const { return m_dynamicUniformBuffer[m_currentFrameIndex]; }
 
+    // Diagnostics: bytes consumed this frame / total capacity of a context's uniform slice.
+    size_t GetSliceUsed(uint32_t slot) const     { return slot < kMaxConcurrentContexts ? m_sliceOffset[slot]   : 0; }
+    size_t GetSliceCapacity(uint32_t slot) const { return slot < kMaxConcurrentContexts ? m_sliceCapacity[slot] : 0; }
+
     VkDescriptorSet FindCachedSet(uint64_t hash) const;
     void InsertCachedSet(uint64_t hash, VkDescriptorSet set);
 

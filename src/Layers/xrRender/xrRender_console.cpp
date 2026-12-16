@@ -69,7 +69,7 @@ xr_token qsun_quality_token [ ] = {
 	{"st_opt_low", 0},
 	{"st_opt_medium", 1},
 	{"st_opt_high", 2},
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	{"st_opt_ultra", 3},
 	{"st_opt_extreme", 4},
 #endif	//	USE_DX10
@@ -475,6 +475,7 @@ int ps_r2_sun_cascade_cull_from = 2;
 int ps_r2_sun_cascade_skip_tsh = 1;
 int ps_r2_sun_cascade_skip_far_lods = 1;
 float ps_r2_sun_cascade_z_scale_max = 1.5f;
+int ps_r__vk_mt_shadow = 1;
 Fvector4 ps_ssfx_grass_shadows = { .0f, .35f, 30.0f, .0f };
 
 Fvector4 ps_ssfx_grass_interactive = { .0f, .0f, 2000.0f, 1.0f };
@@ -1490,6 +1491,9 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "r2_sun_cascade_skip_tsh", &ps_r2_sun_cascade_skip_tsh, 0, 1);
 	CMD4(CCC_Integer, "r2_sun_cascade_skip_far_lods", &ps_r2_sun_cascade_skip_far_lods, 0, 1);
 	CMD4(CCC_Float, "r2_sun_cascade_z_scale_max", &ps_r2_sun_cascade_z_scale_max, 1.f, 3.f);
+#if defined(USE_VK)
+	CMD4(CCC_Integer, "r__vk_mt_shadow", &ps_r__vk_mt_shadow, 0, 1);
+#endif
 
 	CMD4(CCC_Vector4, "ssfx_grass_interactive", &ps_ssfx_grass_interactive, Fvector4().set(0, 0, 0, 0), Fvector4().set(1, 15, 5000, 1));
 	CMD4(CCC_Vector4, "ssfx_int_grass_params_1", &ps_ssfx_int_grass_params_1, Fvector4().set(0, 0, 0, 0), Fvector4().set(5, 5, 5, 60));

@@ -168,6 +168,12 @@ public:
     std::vector<std::array<VkCommandPool,   VK_GBUFFER_WORKERS>> m_vkGBufferDynWorkerPools;       // [frame]
     std::vector<std::array<VkCommandBuffer, VK_GBUFFER_WORKERS>> m_vkGBufferDynWorkerSecondary;   // [frame]
 
+    // MT sun-shadow recording: one secondary per worker per cascade, so every cascade's
+    // secondaries stay valid until the frame's primary is submitted.
+    static constexpr uint32_t VK_SMAP_MAX_CASCADES = 4;
+    std::vector<std::array<std::array<VkCommandPool,   VK_GBUFFER_WORKERS>, VK_SMAP_MAX_CASCADES>> m_vkShadowWorkerPools;     // [frame][cascade][worker]
+    std::vector<std::array<std::array<VkCommandBuffer, VK_GBUFFER_WORKERS>, VK_SMAP_MAX_CASCADES>> m_vkShadowWorkerSecondary; // [frame][cascade][worker]
+
     // ── Synchronisation (double-buffered) ─────────────────────────────────────
     static constexpr uint32_t MAX_FRAMES_IN_FLIGHT  = 2;
     VkSemaphore             m_vkImageAvailable[MAX_FRAMES_IN_FLIGHT] {};

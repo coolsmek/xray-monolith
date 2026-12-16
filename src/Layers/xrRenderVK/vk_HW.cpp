@@ -637,6 +637,23 @@ void CHW::DestroyDevice()
     m_vkGBufferDynWorkerPools.clear();
     m_vkGBufferDynWorkerSecondary.clear();
 
+    for (size_t i = 0; i < m_vkShadowWorkerPools.size(); ++i)
+    {
+        for (uint32_t c = 0; c < VK_SMAP_MAX_CASCADES; ++c)
+        {
+            for (uint32_t w = 0; w < VK_GBUFFER_WORKERS; ++w)
+            {
+                if (m_vkShadowWorkerPools[i][c][w] != VK_NULL_HANDLE)
+                {
+                    vkDestroyCommandPool(m_vkDevice, m_vkShadowWorkerPools[i][c][w], nullptr);
+                    m_vkShadowWorkerPools[i][c][w] = VK_NULL_HANDLE;
+                }
+            }
+        }
+    }
+    m_vkShadowWorkerPools.clear();
+    m_vkShadowWorkerSecondary.clear();
+
     void vk_Texture_Cleanup();
     vk_Texture_Cleanup();
 
@@ -1185,6 +1202,38 @@ void CHW::vk_CreateCommandBuffers()
             string64 cbName;
             xr_sprintf(cbName, "GBuffer Dyn Worker CB f%u w%u", i, w);
             vk_SetDebugName(m_vkDevice, VK_OBJECT_TYPE_COMMAND_BUFFER, (uint64_t)m_vkGBufferDynWorkerSecondary[i][w], cbName);
+        }
+    }
+
+    m_vkShadowWorkerPools.resize(MAX_FRAMES_IN_FLIGHT);
+    m_vkShadowWorkerSecondary.resize(MAX_FRAMES_IN_FLIGHT);
+    for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i)
+    {
+        for (uint32_t c = 0; c < VK_SMAP_MAX_CASCADES; ++c)
+        {
+            for (uint32_t w = 0; w < VK_GBUFFER_WORKERS; ++w)
+            {
+                VkCommandPoolCreateInfo cpci{};
+                cpci.sType            = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+                cpci.queueFamilyIndex = m_vkGraphicsQF;
+                cpci.flags            = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+                CHK_VK(vkCreateCommandPool(m_vkDevice, &cpci, nullptr, &m_vkShadowWorkerPools[i][c][w]));
+
+                string64 poolName;
+                xr_sprintf(poolName, "Shadow Worker Pool f%u c%u w%u", i, c, w);
+                vk_SetDebugName(m_vkDevice, VK_OBJECT_TYPE_COMMAND_POOL, (uint64_t)m_vkShadowWorkerPools[i][c][w], poolName);
+
+                VkCommandBufferAllocateInfo wsai{};
+                wsai.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+                wsai.commandPool        = m_vkShadowWorkerPools[i][c][w];
+                wsai.level              = VK_COMMAND_BUFFER_LEVEL_SECONDARY;
+                wsai.commandBufferCount = 1;
+                CHK_VK(vkAllocateCommandBuffers(m_vkDevice, &wsai, &m_vkShadowWorkerSecondary[i][c][w]));
+
+                string64 cbName;
+                xr_sprintf(cbName, "Shadow Worker CB f%u c%u w%u", i, c, w);
+                vk_SetDebugName(m_vkDevice, VK_OBJECT_TYPE_COMMAND_BUFFER, (uint64_t)m_vkShadowWorkerSecondary[i][c][w], cbName);
+            }
         }
     }
 }

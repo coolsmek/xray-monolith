@@ -1512,7 +1512,7 @@ void CRenderTarget::accum_spot(class light* /*L*/)
     // Phase 5 stub.
 }
 
-void CRenderTarget::phase_smap_direct(class light* L, u32 sub_phase)
+void CRenderTarget::phase_smap_direct(class light* L, u32 sub_phase, VkRenderingFlags flags)
 {
     if (strstr(Core.Params, "-pb_no_smap")) {
     // Skip the smap pass entirely — just end any active pass and bail.
@@ -1533,7 +1533,7 @@ void CRenderTarget::phase_smap_direct(class light* L, u32 sub_phase)
     u_setrt(smapW, smapH,
         rt_smap_surf->pRT,
         nullptr, nullptr,
-        &rt_smap_dsv);
+        &rt_smap_dsv, flags);
 
     RCache.set_RT(rt_smap_surf->pRT, 0);
     RCache.set_ZB(&rt_smap_dsv);
@@ -1548,6 +1548,48 @@ void CRenderTarget::phase_smap_direct(class light* L, u32 sub_phase)
 
     // Viewport and Scissor are now handled centrally in vk_EnsureRenderPassActive
     // when the dynamic pass is actually opened on the first draw call.
+}
+
+void CRenderTarget::phase_smap_direct_end_secondary()
+{
+    if (!m_bRenderingPassActive)
+        return;
+
+    VkCommandBuffer cmd = GetFrameCmd();
+    vkCmdEndRendering(cmd);
+    m_bRenderingPassActive = false;
+
+    // Separate dynamic-rendering scopes have no implicit dependency; if grass/tsh
+    // reopen the smap with LOAD, their writes must be ordered after the workers'.
+    vk_TransitionImageLayout(cmd, rt_smap_surf->pRT->image, VK_IMAGE_ASPECT_COLOR_BIT,
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+
+    const bool fmtHasStencil =
+        (rt_smap_dsv.format == VK_FORMAT_D24_UNORM_S8_UINT  ||
+         rt_smap_dsv.format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+         rt_smap_dsv.format == VK_FORMAT_D16_UNORM_S8_UINT);
+    vk_TransitionImageLayout(cmd, rt_smap_dsv.image,
+        VK_IMAGE_ASPECT_DEPTH_BIT | (fmtHasStencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0u),
+        VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+        VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+
+    // Primary bound state is undefined after vkCmdExecuteCommands: drop the cache
+    // (including dynamic state) and restore front-face + smap targets/state.
+    RCache.InvalidateCtx();
+    g_vkCmdSetFrontFace(cmd, VK_FRONT_FACE_CLOCKWISE);
+    RCache.set_RT(rt_smap_surf->pRT, 0);
+    RCache.set_ZB(&rt_smap_dsv);
+    RCache.set_CullMode(CULL_CCW);
+    RCache.set_Stencil(FALSE);
+    RCache.set_ColorWriteEnable();
+    RCache.set_Z(TRUE);
+    RCache.set_ZWrite(TRUE);
+    RCache.set_ZFunc(D3DCMP_LESSEQUAL);
 }
 
 void CRenderTarget::u_compute_texgen_screen(Fmatrix& m_Texgen)

@@ -128,7 +128,10 @@ public:
     void accum_volumetric_lv(class light* /*L*/)                    {}
     void accum_volumetric(class light* /*L*/)                       {}
     void phase_smap_direct_tsh(class light* /*L*/, u32 /*phase*/)   {}
-    void phase_smap_direct(class light* L, u32 sub_phase);
+    void phase_smap_direct(class light* L, u32 sub_phase, VkRenderingFlags flags = 0);
+    // MT shadow: close the SECONDARY-contents smap pass after vkCmdExecuteCommands.
+    // Any later primary draw (grass, tsh) lazily reopens it inline with LOAD.
+    void phase_smap_direct_end_secondary();
     void phase_accumulator();
     void accum_direct_cascade(u32 sub_phase, const Fmatrix& xf, const Fmatrix& xfPrev, float bias);
     void accum_direct_blend();

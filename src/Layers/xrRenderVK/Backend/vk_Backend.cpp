@@ -74,11 +74,25 @@ void CBackend::InvalidateCtx()
     c->m_texturesDirty = true;
     c->m_pipelineDirty = true;
 
+    // set_Textures() early-returns when T is unchanged, so T must be cleared alongside the texture slots.
+    c->T = nullptr;
     for (int i = 0; i < mtMaxPixelShaderTextures; ++i) c->textures_ps[i] = nullptr;
-    for (int i = 0; i < 4; ++i) c->textures_vs[i] = nullptr;
+    for (int i = 0; i < mtMaxVertexShaderTextures; ++i) c->textures_vs[i] = nullptr;
+    for (int i = 0; i < mtMaxGeometryShaderTextures; ++i) c->textures_gs[i] = nullptr;
+    for (int i = 0; i < mtMaxComputeShaderTextures; ++i) c->textures_cs[i] = nullptr;
+    for (int i = 0; i < mtMaxHullShaderTextures; ++i) c->textures_hs[i] = nullptr;
+    for (int i = 0; i < mtMaxDomainShaderTextures; ++i) c->textures_ds[i] = nullptr;
+
+    c->xforms.unmap();
+    c->hemi.unmap();
+    c->tree.unmap();
 
     c->s_lastBoundSet = VK_NULL_HANDLE;
     c->s_lastDynOffsets.clear();
+
+    // Also drop cached pipeline + dynamic state (vkCmdSet*) so callers after
+    // vkCmdExecuteCommands re-emit every dynamic state on the next draw.
+    PipelineCache.ResetDynamicStateCache(c);
 }
 
 void CBackend::SetVertexStream(u32 streamSlot, VkBufferWrapper* buf, VkDeviceSize offset, u32 stride)

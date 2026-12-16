@@ -8,6 +8,11 @@
 // In VK builds, D3DX9 is not included — define D3DXMATRIX as a local alias
 // so the matrix cast expressions below compile (memory layouts are identical).
 #ifdef USE_VK
+// rVK.cpp — Increment 14 Pass 4 MT shadow recording + -vk_render_perf split timers
+u32  vk_ShadowMTWorkerCount(CDSGraphManager& g, u32 cascade);
+void vk_RenderShadowCascadeMT(CDSGraphManager& g, u32 cascade, u32 workerCount);
+extern float g_vkShadowTravMs;
+extern float g_vkShadowRecMs;
 typedef Fmatrix D3DXMATRIX;
 inline Fmatrix* D3DXMatrixInverse(Fmatrix* out, float* pDeterminant, const Fmatrix* in) {
     if (!out || !in) return out;
@@ -431,6 +436,11 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 
 	// Begin SMAP-render
 	const bool far_perf_cascade = ps_r2_sun_cascade_ext && cascade_ind >= u32(ps_r2_sun_cascade_cull_from);
+#if defined(USE_VK)
+	static const bool s_vkRenderPerf = !!strstr(Core.Params, "-vk_render_perf");
+	CTimer vkShTimer;
+	if (s_vkRenderPerf) vkShTimer.Start();
+#endif
     {
         PROF_EVENT("Render Cascade: SMAP traverse");
         phase = PHASE_SMAP;
@@ -442,6 +452,9 @@ void CRender::render_sun_cascade(u32 cascade_ind)
         cascade.GMCascade.traverse(pOutdoorSector, cascade.cull_frustum, cascade.cull_COP, cascade.cull_xform);
         cascade.GMCascade.r_dsgraph_capture(false, true);
     }
+#if defined(USE_VK)
+	if (s_vkRenderPerf) { g_vkShadowTravMs += vkShTimer.GetElapsed_sec() * 1000.f; vkShTimer.Start(); }
+#endif
 
     // Finalize & Cleanup
     {
@@ -456,11 +469,32 @@ void CRender::render_sun_cascade(u32 cascade_ind)
             bool bForward_Shadows = cascade.GMCascade.RGraph.mapStaticPasses[1][0].size() || cascade.GMCascade.RGraph.mapDynamicPasses[1][0].size() || cascade.GMCascade.RGraph.mapStaticSorted.Sorted.size() || cascade.GMCascade.RGraph.mapDynamicSorted.Sorted.size();
             if (bDeffered_Shadows || bForward_Shadows)
             {
+#if defined(USE_VK)
+                // Increment 14 Pass 4: record the priority-0 caster graph on ttapi workers.
+                const u32 vkMtWorkers = vk_ShadowMTWorkerCount(cascade.GMCascade, cascade_ind);
+                Target->phase_smap_direct(fuckingsun, SE_SUN_FAR,
+                    vkMtWorkers ? VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT : 0);
+                RCache.set_xform_world(Fidentity);
+                RCache.set_xform_view(Fidentity);
+                RCache.set_xform_project(fuckingsun->X.D.combine);
+                if (vkMtWorkers && Target->m_bRenderingPassActive)
+                {
+                    vk_RenderShadowCascadeMT(cascade.GMCascade, cascade_ind, vkMtWorkers);
+                    // Grass/tsh below reopen the smap lazily (LOAD) on the primary.
+                    Target->phase_smap_direct_end_secondary();
+                    RCache.set_xform_world(Fidentity);
+                    RCache.set_xform_view(Fidentity);
+                    RCache.set_xform_project(fuckingsun->X.D.combine);
+                }
+                else
+                    cascade.GMCascade.r_dsgraph_render_graph(0);
+#else
                 Target->phase_smap_direct(fuckingsun, SE_SUN_FAR);
                 RCache.set_xform_world(Fidentity);
                 RCache.set_xform_view(Fidentity);
                 RCache.set_xform_project(fuckingsun->X.D.combine);
                 cascade.GMCascade.r_dsgraph_render_graph(0);
+#endif
 
                 if (psDeviceFlags2.test(rsGrassShadow) && cascade_ind <= ps_ssfx_grass_shadows.x)
                 {
@@ -481,6 +515,9 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 
         // End SMAP-render
     }
+#if defined(USE_VK)
+	if (s_vkRenderPerf) g_vkShadowRecMs += vkShTimer.GetElapsed_sec() * 1000.f;
+#endif
 
 	// Accumulate
 	PROF_EVENT("Render Cascade: Accumulate");
