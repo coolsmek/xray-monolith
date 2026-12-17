@@ -41,12 +41,16 @@ light::light()
     sss_remove_latency = 0;
 
 
-#if (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4)
+#if (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4) || (RENDER==R_VK)
 	ZeroMemory(omnipart, sizeof(omnipart));
 	s_spot = NULL;
 	s_point = NULL;
 	vis.frame2test = 0; // xffffffff;
+#if RENDER!=R_VK
 	CHK_DX(CreateQuery(&vis.Q, D3DQUERYTYPE_OCCLUSION));
+#else
+	vis.Q = nullptr;
+#endif
 	vis.visible = true;
 	vis.pending = false;
 	m_sectors = {};
@@ -54,23 +58,27 @@ light::light()
 	X.S.posY = 0;
 	X.S.size = SMAP_adapt_max;
 	RImplementation.v_all_lights.emplace(this);
-#endif // (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4)
+#endif // (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4) || (RENDER==R_VK)
 }
 
 light::~light()
 {
 	m_parent = nullptr;
-#if (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4)
+#if (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4) || (RENDER==R_VK)
 	RImplementation.v_all_lights.erase(this);
 	for (int f = 0; f < 6; f++) xr_delete(omnipart[f]);
+#if RENDER!=R_VK
 	_RELEASE(vis.Q);
-#endif // (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4)
+#else
+	vis.Q = nullptr;
+#endif
+#endif // (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4) || (RENDER==R_VK)
 	set_active(false);
 
 	// remove from Lights_LastFrame
-#if (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4)
+#if (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4) || (RENDER==R_VK)
 	m_sectors.clear();
-#endif // (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4)
+#endif // (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4) || (RENDER==R_VK)
 	ignore_object = nullptr;
 	for (int f=0; f<6; f++) decor_object[f] = nullptr;
     if (sss_on_light_destroy)
@@ -89,7 +97,7 @@ void light::destroy(bool deffered)
 		xr_delete(this);
 }
 
-#if (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4)
+#if (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4) || (RENDER==R_VK)
 void light::set_texture(LPCSTR name)
 {
 	if ((0 == name) || (0 == name[0]))
@@ -108,7 +116,9 @@ void light::set_texture(LPCSTR name)
 	//strconcat(sizeof(temp),temp,"_nomsaa",name);
 	s_spot.create(RImplementation.Target->b_accum_spot, temp, name);
 
-#if	(RENDER!=R_R3) && (RENDER!=R_R4)
+#if (RENDER==R_VK)
+	// Volumetric spot shaders deferred on VK (o.advancedpp is FALSE)
+#elif (RENDER!=R_R3) && (RENDER!=R_R4)
 	s_volumetric.create("accum_volumetric", name);
 #else	//	(RENDER!=R_R3) && (RENDER!=R_R4)
 	s_volumetric.create("accum_volumetric_nomsaa", name);
@@ -138,16 +148,11 @@ void light::set_texture(LPCSTR name)
 #endif
 
 #if RENDER==R_VK
-// VK stub — projected textures / accum_spot shaders not yet implemented.
-void light::set_texture(LPCSTR name) {}
-
-// VK stub — stores attenuation values; identical to the R_R2/R3/R4 body.
-void light::set_attenuation_params(float a0, float a1, float a2, float fo)
+// GI / indirect lighting is deferred on VK (light_GI.cpp is not compiled in xrRenderVK).
+void light::gi_generate()
 {
-    attenuation0 = a0;
-    attenuation1 = a1;
-    attenuation2 = a2;
-    falloff = fo;
+	indirect.clear();
+	indirect_photons = ps_r2_GI_photons;
 }
 #endif
 
@@ -352,10 +357,10 @@ void light::spatial_move()
 	// update spatial DB
 	ISpatialOwner::spatial_move();
 
-#if (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4)
+#if (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4) || (RENDER==R_VK)
 	if (flags.bActive) gi_generate();
 	get_sectors();
-#endif // (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4)
+#endif // (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4) || (RENDER==R_VK)
 
 	m_moving_frames = 0;
 }
@@ -375,7 +380,7 @@ Fvector light::spatial_sector_point()
 }
 
 //////////////////////////////////////////////////////////////////////////
-#if (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4)
+#if (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4) || (RENDER==R_VK)
 // Xforms
 void light::xform_calc()
 {
@@ -468,7 +473,7 @@ void light::xform_calc()
 		// displaced pixels and the pixels neighbor to the examining one.
         /* Ray Twitty */
 		float tan_shift;
-#if RENDER == R_R4
+#if (RENDER == R_R4) || (RENDER == R_VK)
 		if (flags.type == IRender_Light::OMNIPART) // [ SSS ] 0.3f fix almost all frustum problems... 0.5f was the old value ( SSS 19 ) but was causing issues?
 			tan_shift = 0.3f;
 		else if (flags.type == IRender_Light::POINT)

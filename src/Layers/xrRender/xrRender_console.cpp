@@ -476,6 +476,8 @@ int ps_r2_sun_cascade_skip_tsh = 1;
 int ps_r2_sun_cascade_skip_far_lods = 1;
 float ps_r2_sun_cascade_z_scale_max = 1.5f;
 int ps_r2_sun_cascade_stable = 1;
+int ps_r2_sun_cascade_cache = 1;
+int ps_r2_sun_cascade_cache_from = -1;
 int ps_r__vk_mt_shadow = 1;
 Fvector4 ps_ssfx_grass_shadows = { .0f, .35f, 30.0f, .0f };
 
@@ -1494,6 +1496,8 @@ void xrRender_initconsole()
 	CMD4(CCC_Float, "r2_sun_cascade_z_scale_max", &ps_r2_sun_cascade_z_scale_max, 1.f, 3.f);
 	CMD4(CCC_Integer, "r2_sun_cascade_stable", &ps_r2_sun_cascade_stable, 0, 2);
 #if defined(USE_VK)
+	CMD4(CCC_Integer, "r2_sun_cascade_cache", &ps_r2_sun_cascade_cache, 0, 1);
+	CMD4(CCC_Integer, "r2_sun_cascade_cache_from", &ps_r2_sun_cascade_cache_from, -1, 3);
 	CMD4(CCC_Integer, "r__vk_mt_shadow", &ps_r__vk_mt_shadow, 0, 1);
 #endif
 

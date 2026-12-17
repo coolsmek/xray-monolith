@@ -190,7 +190,7 @@ void CLight_DB::add_light(light* L)
 }
 #endif
 
-#if (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4)
+#if (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4) || (RENDER==R_VK)
 void CLight_DB::add_light(light* L)
 {
 	if (Device.dwFrame == L->frame_render) return;
@@ -201,16 +201,7 @@ void CLight_DB::add_light(light* L)
 
 	L->export_();
 }
-#endif // (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4)
-
-#if RENDER==R_VK
-// VK stub — light accumulation passes not yet implemented.
-// Simply mark the frame so the light isn't re-submitted this frame.
-void CLight_DB::add_light(light* L)
-{
-    if (L) L->frame_render = Device.dwFrame;
-}
-#endif
+#endif // (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4) || (RENDER==R_VK)
 
 void CLight_DB::Update()
 {

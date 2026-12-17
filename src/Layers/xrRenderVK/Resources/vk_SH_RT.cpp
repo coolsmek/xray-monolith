@@ -73,7 +73,8 @@ void CRT::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount, bool u
 
     imageInfo.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
     if (bUseAsDepth) {
-        imageInfo.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+        // TRANSFER_SRC/DST allows vkCmdCopyImage for cached static sun shadow maps (Increment 17F).
+        imageInfo.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     } else {
         // TRANSFER_SRC_BIT allows phase_combine() to blit this RT to the swapchain.
         // TRANSFER_DST_BIT allows PDA/SecondVP path to blit the swapchain back into this RT.

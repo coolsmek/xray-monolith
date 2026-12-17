@@ -77,8 +77,10 @@ void CRender::create()
 
     o.sunstatic = r2_sun_static;
 
-    // Mirrors r4.cpp. Runtime-behaviour options (fp16_blend, HW_smap, advancedpp,
-    // ssao_*, msaa, minmax) are intentionally left at their VK defaults.
+    // Mirrors r4.cpp. Enable fp16_blend so point/spot light blenders use hardware
+    // additive blending (D3DBLEND_ONE, D3DBLEND_ONE) into the FP16 accumulator.
+    // blender_light_direct hardcodes FALSE so sun cascades are unaffected.
+    o.fp16_blend = TRUE;
     o.sunfilter  = Core.ParamsData.test(ECoreParams::sunfilter);
     o.sjitter    = Core.ParamsData.test(ECoreParams::sjitter);
     o.Tshadows   = Core.ParamsData.test(ECoreParams::tsh);
@@ -937,6 +939,8 @@ void vk_RenderShadowCascadeMT(CDSGraphManager& g, u32 cascade, u32 workerCount)
     for (u32 w = 0; w < workerCount; ++w)
         secs[w] = HW.m_vkShadowWorkerSecondary[frameSlot][cascade][w];
     vkCmdExecuteCommands(cmd, workerCount, secs);
+    RCache.m_ctx->m_cmdBoundVB       = VK_NULL_HANDLE;
+    RCache.m_ctx->m_cmdBoundVBStride = 0;
     if (g_vkMtDiagEnabled) { QueryPerformanceCounter(&t1); executeTicks = (u64)(t1.QuadPart - t0.QuadPart); }
 
     for (u32 iPass = 0; iPass < SHADER_PASSES_MAX; ++iPass)
@@ -1121,6 +1125,8 @@ void CRender::Render()
                 for (u32 w = 0; w < workerCount; ++w)
                     secs[w] = HW.m_vkGBufferWorkerSecondary[frameSlot][w];
                 vkCmdExecuteCommands(cmd, workerCount, secs);
+                RCache.m_ctx->m_cmdBoundVB       = VK_NULL_HANDLE;
+                RCache.m_ctx->m_cmdBoundVBStride = 0;
                 if (g_vkMtDiagEnabled) { QueryPerformanceCounter(&t1); executeTicks = (u64)(t1.QuadPart - t0.QuadPart); }
 
                 // 7. Clear static queues on main thread post-join
@@ -1170,6 +1176,8 @@ void CRender::Render()
                 
                 vkEndCommandBuffer(sec);
                 vkCmdExecuteCommands(cmd, 1, &sec);
+                RCache.m_ctx->m_cmdBoundVB       = VK_NULL_HANDLE;
+                RCache.m_ctx->m_cmdBoundVBStride = 0;
             }
         }
         if (rperf) msStatic = tg.GetElapsed_sec()*1000.f;
@@ -1253,6 +1261,8 @@ void CRender::Render()
                 for (u32 w = 0; w < workerCountDyn; ++w)
                     secs[w] = HW.m_vkGBufferDynWorkerSecondary[frameSlot][w];
                 vkCmdExecuteCommands(cmd, workerCountDyn, secs);
+                RCache.m_ctx->m_cmdBoundVB       = VK_NULL_HANDLE;
+                RCache.m_ctx->m_cmdBoundVBStride = 0;
                 if (g_vkMtDiagEnabled) { QueryPerformanceCounter(&t1); executeTicks = (u64)(t1.QuadPart - t0.QuadPart); }
 
                 for (u32 iPass = 0; iPass < SHADER_PASSES_MAX; ++iPass)
@@ -1268,6 +1278,11 @@ void CRender::Render()
         }
         if (rperf) msDyn = tg.GetElapsed_sec()*1000.f;
         // Target->disable_aniso();
+
+        // Capture visible point/spot lights before PART 1 (mirrors DX11 order)
+        LP_normal.clear();
+        LP_pending.clear();
+        GMBase.r_dsgraph_capture_lights();
 
         // PART 1
         Target->phase_scene_begin();
@@ -1306,19 +1321,24 @@ void CRender::Render()
             RImplementation.stats.l_visible++;
             render_sun_cascades();            // real cascades: smap render + accumulation
             Target->increment_light_marker(); // advance dwLightMarkerID past sun mask
-            Target->accum_direct_finalize();  // close pass, accumulator -> SHADER_READ_ONLY
         }
         else
         {
-            Target->accum_direct(0);
+            Target->phase_accumulator();      // clear rt_Accumulator to black for point/spot lights
         }
         phase = PHASE_NORMAL;
     }
     if (rperf) msShadow = tPass.GetElapsed_sec()*1000.f;
 
-    // ── Forward pass (transparents, particles) moved to phase_combine() ──
-
-    // ── 3. Accumulator pass (stubs until Phase 5 light shaders) ──────────
+    // ── Phase C: Deferred Point & Spot Lights (+ Spot/Omnipart Shadows) ──
+    {
+        vk_ScopedPass passLights(cmd, "[Pass] Point & Spot Lights", vk_colors::Lighting);
+        Target->phase_accumulator();
+        render_lights(LP_normal);
+        render_lights(LP_pending);
+        Target->accum_direct_finalize();      // close accumulator pass -> SHADER_READ_ONLY
+        phase = PHASE_NORMAL;
+    }
 
     // ── 4. Combine — blit rt_Color to the acquired swapchain image ────────
     if (rperf) tPass.Start();

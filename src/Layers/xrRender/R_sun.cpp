@@ -251,8 +251,54 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 	// Stable mode: 1 = all cascades camera-centred & texel-snapped, 2 = far cascade only
 	const bool stable_cascade = (ps_r2_sun_cascade_stable == 1) ||
 		(ps_r2_sun_cascade_stable == 2 && cascade_ind == m_sun_cascades.size() - 1);
+	// Increment 17F: cached static shadow map on eligible stable cascades
+	const bool cache_eligible = stable_cascade && ps_r2_sun_cascade_cache &&
+		(cascade_ind < CHW::VK_SMAP_MAX_CASCADES) &&
+		(ps_r2_sun_cascade_cache_from < 0
+			? (cascade_ind == m_sun_cascades.size() - 1)
+			: (cascade_ind >= u32(ps_r2_sun_cascade_cache_from)));
+	const float cache_margin = cache_eligible ? _max(12.f, cascade.size * 0.05f) : 0.f;
+	bool use_cached_static = false;
+	bool rebuild_static_cache = false;
+	CFrustum static_cull_frustum;
+	Fvector cached_build_L_dir = { 0.f, -1.f, 0.f };
+	float cached_build_z_far = 0.f;
+	float cached_build_dist = 0.f;
+
+	if (cache_eligible)
+	{
+		auto& sc = Target->m_sunStaticCache[cascade_ind];
+		Fvector L_dir_cur;
+		L_dir_cur.set(fuckingsun->direction).normalize();
+		const bool level_ok = (sc.outdoor_sector == (const void*)pOutdoorSector);
+		const bool size_ok  = (_abs(sc.size - cascade.size) < 0.01f);
+		const bool pos_ok   = (Device.vCameraPosition.distance_to_sqr(sc.cam_pos) <= cache_margin * cache_margin);
+		// ~0.15 deg sun rotation threshold (cos(0.15 deg) ~= 0.99999657)
+		const bool dir_ok   = (L_dir_cur.dotproduct(sc.L_dir) >= 0.9999965f);
+		const bool rt_ok    = (Target->rt_smap_static_cache[cascade_ind] != nullptr);
+
+		if (sc.valid && rt_ok && level_ok && size_ok && pos_ok && dir_ok)
+		{
+			use_cached_static = true;
+		}
+		else
+		{
+			// Stagger: if another cascade already rebuilt its cache this frame and this one still has a
+			// valid same-level cache within 1.5x margin, defer its rebuild by 1 frame.
+			const float defer_r = cache_margin * 1.5f;
+			const bool can_defer = sc.valid && rt_ok && level_ok && size_ok &&
+				(Target->m_sunStaticCacheRebuildFrame == Device.dwFrame) &&
+				(Device.vCameraPosition.distance_to_sqr(sc.cam_pos) <= defer_r * defer_r);
+			if (can_defer)
+				use_cached_static = true;
+			else
+				rebuild_static_cache = true;
+		}
+	}
 #else
 	const bool stable_cascade = false;
+	const bool cache_eligible = false;
+	const float cache_margin = 0.f;
 #endif
 
 	{
@@ -334,7 +380,9 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 			float dist = light_top_plane.classify(Device.vCameraPosition);
 
 			// In stable mode the box is centred on the camera, so double map_size to keep radius R = cascade.size
-			float map_size = stable_cascade ? (cascade.size * 2.f) : cascade.size;
+			// (plus cache_margin when static caching is enabled so camera movement stays inside the cached box)
+			const float stable_radius = cascade.size + cache_margin;
+			float map_size = stable_cascade ? (stable_radius * 2.f) : cascade.size;
 			if (ps_r2_sun_cascade_ext || stable_cascade)
 			{
 				// Ensure the ortho near plane stays behind the cascade when looking toward a low sun
@@ -360,10 +408,10 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 			float z_far;
 			if (stable_cascade)
 			{
-				// Any receiver within radius R = cascade.size of the camera has light-space depth <= dist + R.
+				// Any receiver within radius R = stable_radius of the camera has light-space depth <= dist + R.
 				// Don't extend z_far to the ground from altitude, or near/mid prisms will project onto distant ground.
 				const bool is_last = (cascade_ind == m_sun_cascades.size() - 1);
-				z_far = dist + (is_last ? (cascade.size * 1.15f) : cascade.size);
+				z_far = dist + (is_last ? (stable_radius * 1.15f) : stable_radius);
 			}
 			else
 			{
@@ -530,7 +578,35 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 				p_far.build_unit_normal(pt_far, L_dir);
 				cull_frustum._add(p_near);
 				cull_frustum._add(p_far);
+#ifdef USE_VK
+				if (rebuild_static_cache)
+				{
+					// View-independent box frustum (4 sides + near/far caps) so 360-deg camera rotation
+					// never exposes missing static shadows from the cached depth map.
+					static_cull_frustum._clear();
+					const float half = map_size * 0.5f + 2.f * map_size / float(o.smapsize);
+					const Fvector axes[2] = { L_right, L_up };
+					for (const Fvector& axis : axes)
+					{
+						for (float s : { 1.f, -1.f })
+						{
+							Fplane pl;
+							pl.n.mul(axis, s);
+							pl.d = -(pl.n.dotproduct(Device.vCameraPosition) + half);
+							static_cull_frustum._add(pl);
+						}
+					}
+					static_cull_frustum._add(p_near);
+					static_cull_frustum._add(p_far);
+				}
+#endif
 			}
+
+#ifdef USE_VK
+			cached_build_L_dir = L_dir;
+			cached_build_z_far = z_far;
+			cached_build_dist  = dist;
+#endif
 
 			if (stable_cascade)
 			{
@@ -599,6 +675,15 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 				// ------------------------------------------
 			}
 
+#ifdef USE_VK
+			if (use_cached_static)
+			{
+				const auto& sc = Target->m_sunStaticCache[cascade_ind];
+				cull_xform     = sc.xform;
+				effective_bias = sc.bias;
+			}
+#endif
+
 			cascade.xform = cull_xform;
 
 			s32 limit = o.smapsize - 1;
@@ -618,6 +703,145 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 	static const bool s_vkRenderPerf = !!strstr(Core.Params, "-vk_render_perf");
 	CTimer vkShTimer;
 	if (s_vkRenderPerf) vkShTimer.Start();
+	const float eff_map_size = stable_cascade ? ((cascade.size + cache_margin) * 2.f) : cascade.size;
+	if (cache_eligible)
+	{
+		phase = PHASE_SMAP;
+		cascade.GMCascade.i_min_caster_radius = far_perf_cascade
+			? 0.5f * ps_r2_sun_cascade_min_caster_texels * eff_map_size / float(o.smapsize)
+			: 0.f;
+		cascade.GMCascade.i_skip_lod_children = far_perf_cascade && !!ps_r2_sun_cascade_skip_far_lods;
+		fuckingsun->X.D.combine = cull_xform;
+
+		if (rebuild_static_cache)
+		{
+			{
+				PROF_EVENT("Render Cascade: SMAP static cache traverse");
+				cascade.GMCascade.traverse(pOutdoorSector, static_cull_frustum, cascade.cull_COP, cascade.cull_xform);
+				cascade.GMCascade.r_dsgraph_capture_static();
+			}
+			if (s_vkRenderPerf) { g_vkShadowTravMs += vkShTimer.GetElapsed_sec() * 1000.f; vkShTimer.Start(); }
+
+			{
+				PROF_EVENT("Render Cascade: SMAP static cache render");
+				const bool bStaticDeferred = cascade.GMCascade.RGraph.mapStaticPasses[0][0].size() || cascade.GMCascade.RGraph.mapStaticPasses[0][1].size();
+				const bool bStaticForward  = cascade.GMCascade.RGraph.mapStaticPasses[1][0].size() || cascade.GMCascade.RGraph.mapStaticSorted.Sorted.size();
+				const u32 vkMtWorkers = bStaticDeferred ? vk_ShadowMTWorkerCount(cascade.GMCascade, cascade_ind) : 0;
+				// Always clear rt_smap_depth on a cache miss even if static queues are empty
+				Target->phase_smap_direct(fuckingsun, SE_SUN_FAR,
+					vkMtWorkers ? VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT : 0);
+				RCache.set_xform_world(Fidentity);
+				RCache.set_xform_view(Fidentity);
+				RCache.set_xform_project(fuckingsun->X.D.combine);
+
+				if (bStaticDeferred)
+				{
+					if (vkMtWorkers && Target->m_bRenderingPassActive)
+					{
+						vk_RenderShadowCascadeMT(cascade.GMCascade, cascade_ind, vkMtWorkers);
+						Target->phase_smap_direct_end_secondary();
+						RCache.set_xform_world(Fidentity);
+						RCache.set_xform_view(Fidentity);
+						RCache.set_xform_project(fuckingsun->X.D.combine);
+					}
+					else
+						cascade.GMCascade.r_dsgraph_render_graph(0);
+				}
+
+				if (bStaticForward && !(far_perf_cascade && ps_r2_sun_cascade_skip_tsh))
+				{
+					Target->phase_smap_direct_tsh(fuckingsun, SE_SUN_FAR);
+					cascade.GMCascade.r_dsgraph_render_graph(1);
+					cascade.GMCascade.r_dsgraph_render_sorted();
+				}
+				cascade.GMCascade.RGraph.clear_static<false>();
+
+				Target->phase_smap_copy_to_cache(cascade_ind);
+				auto& sc = Target->m_sunStaticCache[cascade_ind];
+				sc.valid          = true;
+				sc.xform          = cull_xform;
+				sc.bias           = effective_bias;
+				sc.cam_pos        = Device.vCameraPosition;
+				sc.L_dir          = cached_build_L_dir;
+				sc.size           = cascade.size;
+				sc.z_far          = cached_build_z_far;
+				sc.dist           = cached_build_dist;
+				sc.outdoor_sector = (const void*)pOutdoorSector;
+				Target->m_sunStaticCacheRebuildFrame = Device.dwFrame;
+			}
+			if (s_vkRenderPerf) { g_vkShadowRecMs += vkShTimer.GetElapsed_sec() * 1000.f; vkShTimer.Start(); }
+		}
+		else
+		{
+			Target->phase_smap_load_from_cache(cascade_ind);
+			if (s_vkRenderPerf) { g_vkShadowRecMs += vkShTimer.GetElapsed_sec() * 1000.f; vkShTimer.Start(); }
+		}
+
+		// Dynamic pass (view-swept frustum) rendered on top of the cached static depth via LOAD_OP_LOAD
+		{
+			PROF_EVENT("Render Cascade: SMAP dynamic traverse");
+			cascade.GMCascade.traverse(pOutdoorSector, cascade.cull_frustum, cascade.cull_COP, cascade.cull_xform);
+			cascade.GMCascade.r_dsgraph_capture_dynamic();
+		}
+		if (s_vkRenderPerf) { g_vkShadowTravMs += vkShTimer.GetElapsed_sec() * 1000.f; vkShTimer.Start(); }
+
+		{
+			PROF_EVENT("Render Cascade: SMAP dynamic render");
+			const bool bDynDeferred = cascade.GMCascade.RGraph.mapDynamicPasses[0][0].size() || cascade.GMCascade.RGraph.mapDynamicPasses[0][1].size();
+			const bool bDynForward  = cascade.GMCascade.RGraph.mapDynamicPasses[1][0].size() || cascade.GMCascade.RGraph.mapDynamicSorted.Sorted.size();
+			const bool bGrass       = psDeviceFlags2.test(rsGrassShadow) && cascade_ind <= ps_ssfx_grass_shadows.x;
+
+			if (bDynDeferred || bDynForward || bGrass)
+			{
+				// Worker secondaries/pools are per (frameSlot, cascade). On a rebuild frame the static pass already
+				// recorded them and the primary references them, so re-recording would corrupt the static draws.
+				const u32 vkMtWorkers = (bDynDeferred && !rebuild_static_cache)
+					? vk_ShadowMTWorkerCount(cascade.GMCascade, cascade_ind) : 0;
+				Target->phase_smap_direct_resume(
+					vkMtWorkers ? VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT : 0);
+				RCache.set_xform_world(Fidentity);
+				RCache.set_xform_view(Fidentity);
+				RCache.set_xform_project(fuckingsun->X.D.combine);
+
+				if (bDynDeferred)
+				{
+					if (vkMtWorkers && Target->m_bRenderingPassActive)
+					{
+						vk_RenderShadowCascadeMT(cascade.GMCascade, cascade_ind, vkMtWorkers);
+						Target->phase_smap_direct_end_secondary();
+						RCache.set_xform_world(Fidentity);
+						RCache.set_xform_view(Fidentity);
+						RCache.set_xform_project(fuckingsun->X.D.combine);
+					}
+					else
+						cascade.GMCascade.r_dsgraph_render_graph(0);
+				}
+
+				if (bGrass)
+				{
+					Details->fade_distance = dm_fade * dm_fade * ps_ssfx_grass_shadows.y;
+					Details->Render();
+				}
+
+				fuckingsun->X.D.transluent = FALSE;
+				if (bDynForward && !(far_perf_cascade && ps_r2_sun_cascade_skip_tsh))
+				{
+					fuckingsun->X.D.transluent = TRUE;
+					Target->phase_smap_direct_tsh(fuckingsun, SE_SUN_FAR);
+					cascade.GMCascade.r_dsgraph_render_graph(1);
+					cascade.GMCascade.r_dsgraph_render_sorted();
+				}
+			}
+			else
+			{
+				fuckingsun->X.D.transluent = FALSE;
+			}
+			cascade.GMCascade.RGraph.clear_dynamic<false>();
+		}
+		if (s_vkRenderPerf) g_vkShadowRecMs += vkShTimer.GetElapsed_sec() * 1000.f;
+	}
+	else
+	{
 #endif
     {
         PROF_EVENT("Render Cascade: SMAP traverse");
@@ -696,6 +920,7 @@ void CRender::render_sun_cascade(u32 cascade_ind)
     }
 #if defined(USE_VK)
 	if (s_vkRenderPerf) g_vkShadowRecMs += vkShTimer.GetElapsed_sec() * 1000.f;
+	}
 #endif
 
 	// Accumulate

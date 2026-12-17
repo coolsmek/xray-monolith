@@ -7,8 +7,15 @@
 #include "../../xrRender/LightTrack.h"
 #include "../blender_light_direct.h"
 #include "../blender_light_mask.h"
+#include "../blender_light_occq.h"
+#include "../blender_light_point.h"
+#include "../blender_light_spot.h"
+#include "../../xrRender/du_sphere.h"
+#include "../../xrRender/du_cone.h"
+#include "../../xrRender/du_sphere_part.h"
 #include "../../xrRender/dxRenderDeviceRender.h"
 #include "../Resources/vk_Texture.h"
+#include "../Resources/vk_ResourceManager.h"
 #include "../blender_gamma_correct.h"
 #include "../blender_bloom_build.h"
 #include "../blender_luminance.h"
@@ -91,6 +98,17 @@ CRenderTarget::CRenderTarget()
     f_bloom_factor             = 0.5f;
     f_luminance_adapt          = 0.5f;
     m_bLumPoolInitialized      = false;
+    b_accum_point              = nullptr;
+    b_accum_spot               = nullptr;
+    g_accum_point_vb           = nullptr;
+    g_accum_point_ib           = nullptr;
+    g_accum_spot_vb            = nullptr;
+    g_accum_spot_ib            = nullptr;
+    g_accum_omnip_vb           = nullptr;
+    g_accum_omnip_ib           = nullptr;
+    m_bViewportOverride        = false;
+    ZeroMemory(&m_overrideViewport, sizeof(m_overrideViewport));
+    ZeroMemory(&m_overrideScissor,  sizeof(m_overrideScissor));
     Matrix_previous.identity();
 
     Msg("* [RT] creating render targets %dx%d", dwWidth, dwHeight);
@@ -179,8 +197,22 @@ CRenderTarget::CRenderTarget()
         CBlender_accum_direct_mask b_accum_mask;
         s_accum_mask.create(&b_accum_mask, "r3\\accum_mask");
     }
+    Msg("* [RT] creating s_accum_point & s_accum_spot");
+    b_accum_point = xr_new<CBlender_accum_point>();
+    b_accum_spot  = xr_new<CBlender_accum_spot>();
+    s_accum_point.create(b_accum_point, "r2\\accum_point_s");
+    s_accum_spot.create(b_accum_spot, "r2\\accum_spot_s");
+    accum_point_geom_create();
+    g_accum_point.create(D3DFVF_XYZ, g_accum_point_vb, g_accum_point_ib);
+    accum_spot_geom_create();
+    g_accum_spot.create(D3DFVF_XYZ, g_accum_spot_vb, g_accum_spot_ib);
+    accum_omnip_geom_create();
+    g_accum_omnipart.create(D3DFVF_XYZ, g_accum_omnip_vb, g_accum_omnip_ib);
     Msg("* [RT] creating s_occq");
-    s_occq.create("hidden", "occq");
+    {
+        CBlender_light_occq b_occq;
+        s_occq.create(&b_occq, "r2\\occq");
+    }
     Msg("* [RT] creating s_bloom & s_luminance");
     {
         CBlender_bloom_build b_bloom;
@@ -225,6 +257,17 @@ CRenderTarget::CRenderTarget()
 
 CRenderTarget::~CRenderTarget()
 {
+    g_accum_point.destroy();
+    g_accum_spot.destroy();
+    g_accum_omnipart.destroy();
+    accum_point_geom_destroy();
+    accum_spot_geom_destroy();
+    accum_omnip_geom_destroy();
+    s_accum_point.destroy();
+    s_accum_spot.destroy();
+    xr_delete(b_accum_point);
+    xr_delete(b_accum_spot);
+
     if (t_LUM_src)  t_LUM_src->surface_set(nullptr);
     if (t_LUM_dest) t_LUM_dest->surface_set(nullptr);
     t_LUM_src.destroy();
@@ -249,6 +292,11 @@ CRenderTarget::~CRenderTarget()
     rt_smap_surf.destroy();
     rt_smap_depth.destroy();
     rt_smap_depth_minmax.destroy();
+    for (u32 i = 0; i < CHW::VK_SMAP_MAX_CASCADES; ++i)
+    {
+        rt_smap_static_cache[i].destroy();
+        m_sunStaticCache[i].valid = false;
+    }
 
     if (t_dummy_material) t_dummy_material->surface_set(0);
     if (t_dummy_sunmask) t_dummy_sunmask->surface_set(0);
@@ -426,19 +474,27 @@ void CRenderTarget::u_setrt(u32 W, u32 H, ID3DRenderTargetView* _1, ID3DRenderTa
     vkCmdBeginRendering(cmd, &renderInfo);
     RCache.m_ctx->m_pipelineDirty = true; // NEW: force full re-eval on the first draw of every new pass instance
 
-    VkViewport viewport{};
-    viewport.x        = 0.0f;
-    viewport.y        = (float)H;
-    viewport.width    = (float)W;
-    viewport.height   = -(float)H;
-    viewport.minDepth = 0.0f;
-    viewport.maxDepth = 1.0f;
-    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    if (m_bViewportOverride)
+    {
+        vkCmdSetViewport(cmd, 0, 1, &m_overrideViewport);
+        vkCmdSetScissor(cmd, 0, 1, &m_overrideScissor);
+    }
+    else
+    {
+        VkViewport viewport{};
+        viewport.x        = 0.0f;
+        viewport.y        = (float)H;
+        viewport.width    = (float)W;
+        viewport.height   = -(float)H;
+        viewport.minDepth = 0.0f;
+        viewport.maxDepth = 1.0f;
+        vkCmdSetViewport(cmd, 0, 1, &viewport);
 
-    VkRect2D scissor{};
-    scissor.offset = {0, 0};
-    scissor.extent = {W, H};
-    vkCmdSetScissor(cmd, 0, 1, &scissor);
+        VkRect2D scissor{};
+        scissor.offset = {0, 0};
+        scissor.extent = {W, H};
+        vkCmdSetScissor(cmd, 0, 1, &scissor);
+    }
 
     m_bRenderingPassActive     = true;
     m_activeRendertargetsCount = rtCount;
@@ -1441,6 +1497,7 @@ void CRenderTarget::increment_light_marker()
 void CRenderTarget::phase_accumulator()
 {
     if (!rt_Accumulator || !rt_Accumulator->pRT) return;
+    m_bViewportOverride = false;
 
     if (dwAccumulatorClearMark != Device.dwFrame)
     {
@@ -1461,33 +1518,138 @@ void CRenderTarget::phase_accumulator()
     }
     else
     {
+        // Fast path: already rendering to rt_Accumulator + pZB (consecutive lights)
+        if (m_bRenderingPassActive &&
+            RCache.get_RT(0) == rt_Accumulator->pRT &&
+            RCache.get_ZB()  == &pZB)
+        {
+            return;
+        }
+
+        // Reopening rt_Accumulator with LOAD_OP_LOAD after a shadow-map pass closed it:
+        // emit a same-layout color attachment barrier so prior writes are visible to LOAD/blend.
+        VkCommandBuffer cmd = GetFrameCmd();
+        if (m_bRenderingPassActive)
+        {
+            vkCmdEndRendering(cmd);
+            m_bRenderingPassActive = false;
+        }
+        if (rt_Accumulator->pRT->currentLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+        {
+            vk_TransitionImageLayout(
+                cmd, rt_Accumulator->pRT->image, VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        }
+
         u_setrt(rt_Accumulator, ref_rt(), ref_rt(), &pZB);
         RCache.set_RT(rt_Accumulator->pRT, 0);
         RCache.set_ZB(&pZB);
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Accumulator stubs (Phase 5 will add real light-volume shaders)
-// ─────────────────────────────────────────────────────────────────────────────
+void CRenderTarget::accum_point_geom_create()
+{
+    const u32 vCount = DU_SPHERE_NUMVERTEX;
+    const u32 vSize  = 3 * 4;
+    g_accum_point_vb = ResourceManager.CreateVertexBuffer(du_sphere_vertices, (VkDeviceSize)(vCount * vSize));
+
+    const u32 iCount = DU_SPHERE_NUMFACES * 3;
+    g_accum_point_ib = ResourceManager.CreateIndexBuffer(du_sphere_faces, (VkDeviceSize)(iCount * 2));
+}
+
+void CRenderTarget::accum_point_geom_destroy()
+{
+    _RELEASE(g_accum_point_ib);
+    _RELEASE(g_accum_point_vb);
+}
+
+void CRenderTarget::accum_spot_geom_create()
+{
+    const u32 vCount = DU_CONE_NUMVERTEX;
+    const u32 vSize  = 3 * 4;
+    g_accum_spot_vb = ResourceManager.CreateVertexBuffer(du_cone_vertices, (VkDeviceSize)(vCount * vSize));
+
+    const u32 iCount = DU_CONE_NUMFACES * 3;
+    g_accum_spot_ib = ResourceManager.CreateIndexBuffer(du_cone_faces, (VkDeviceSize)(iCount * 2));
+}
+
+void CRenderTarget::accum_spot_geom_destroy()
+{
+    _RELEASE(g_accum_spot_ib);
+    _RELEASE(g_accum_spot_vb);
+}
+
+void CRenderTarget::accum_omnip_geom_create()
+{
+    const u32 vCount = DU_SPHERE_PART_NUMVERTEX;
+    const u32 vSize  = 3 * 4;
+    g_accum_omnip_vb = ResourceManager.CreateVertexBuffer(du_sphere_part_vertices, (VkDeviceSize)(vCount * vSize));
+
+    const u32 iCount = DU_SPHERE_PART_NUMFACES * 3;
+    g_accum_omnip_ib = ResourceManager.CreateIndexBuffer(du_sphere_part_faces, (VkDeviceSize)(iCount * 2));
+}
+
+void CRenderTarget::accum_omnip_geom_destroy()
+{
+    _RELEASE(g_accum_omnip_ib);
+    _RELEASE(g_accum_omnip_vb);
+}
+
+void CRenderTarget::draw_volume(class light* L)
+{
+    switch (L->flags.type)
+    {
+    case IRender_Light::REFLECTED:
+    case IRender_Light::POINT:
+        RCache.set_Geometry(g_accum_point);
+        RCache.Render(D3DPT_TRIANGLELIST, 0, 0, DU_SPHERE_NUMVERTEX, 0, DU_SPHERE_NUMFACES);
+        break;
+    case IRender_Light::SPOT:
+        RCache.set_Geometry(g_accum_spot);
+        RCache.Render(D3DPT_TRIANGLELIST, 0, 0, DU_CONE_NUMVERTEX, 0, DU_CONE_NUMFACES);
+        break;
+    case IRender_Light::OMNIPART:
+        RCache.set_Geometry(g_accum_omnipart);
+        RCache.Render(D3DPT_TRIANGLELIST, 0, 0, DU_SPHERE_PART_NUMVERTEX, 0, DU_SPHERE_PART_NUMFACES);
+        break;
+    default:
+        break;
+    }
+}
+
+void CRenderTarget::u_compute_texgen_jitter(Fmatrix& m_Texgen_J)
+{
+    Fmatrix m_TexelAdjust =
+    {
+        0.5f,  0.0f, 0.0f, 0.0f,
+        0.0f, -0.5f, 0.0f, 0.0f,
+        0.0f,  0.0f, 1.0f, 0.0f,
+        0.5f,  0.5f, 0.0f, 1.0f
+    };
+    m_Texgen_J.mul(m_TexelAdjust, RCache.m_ctx->xforms.m_wvp);
+
+    float scale_X = float(Device.dwWidth)  / float(TEX_jitter);
+    float scale_Y = float(Device.dwHeight) / float(TEX_jitter);
+    m_TexelAdjust.scale(scale_X, scale_Y, 1.f);
+    m_Texgen_J.mulA_44(m_TexelAdjust);
+}
+
 void CRenderTarget::accum_direct(u32 /*sub_phase*/)
 {
-    // Phase 13: Call phase_accumulator to clear rt_Accumulator to black (zero
-    // dynamic lights). combine_1.ps adds static sun + hemisphere lighting inline
-    // via USE_R2_STATIC_SUN + hmodel(), so a zero accumulator still produces a
-    // correctly lit scene. Real dynamic light accumulation comes in Phase 5.
+    // Legacy fallback: clear accumulator to black and transition to SHADER_READ_ONLY.
     VkCommandBuffer cmd = GetFrameCmd();
 
     phase_accumulator();
 
-    // Close the accumulator render pass (we drew nothing this phase)
     if (m_bRenderingPassActive)
     {
         vkCmdEndRendering(cmd);
         m_bRenderingPassActive = false;
     }
 
-    // Transition rt_Accumulator → SHADER_READ_ONLY so combine_1.ps can sample it
     if (rt_Accumulator && rt_Accumulator->pRT)
     {
         vk_TransitionImageLayout(
@@ -1502,18 +1664,326 @@ void CRenderTarget::accum_direct(u32 /*sub_phase*/)
     RCache.set_ZB(nullptr);
 }
 
-void CRenderTarget::accum_point(class light* /*L*/)
+void CRenderTarget::accum_point(class light* L)
 {
-    // Phase 5 stub.
+    if (!L) return;
+    phase_accumulator();
+    RImplementation.stats.l_visible++;
+
+    ref_shader shader = L->s_point;
+    if (!shader)
+        shader = s_accum_point;
+    if (!shader || !s_accum_mask) return;
+
+    // Common
+    Fvector L_pos;
+    float L_R = L->range * 0.95f;
+    Fvector L_clr;
+    L_clr.set(L->color.r, L->color.g, L->color.b);
+    float L_spec = u_diffuse2s(L_clr);
+    Device.mView.transform_tiny(L_pos, L->position);
+
+    // Xforms
+    RCache.set_xform_world(L->m_xform);
+    RCache.set_xform_view(Device.mView);
+    RCache.set_xform_project(Device.mProject);
+    enable_scissor(L);
+    enable_dbt_bounds(L);
+
+    // ── Mask by stencil (Carmack's reverse) ──────────────────────────────
+    RCache.set_Element(s_accum_mask->E[SE_MASK_POINT]);
+
+    // Backfaces: if (1 <= stencil && zfail) stencil = light_id
+    RCache.set_CullMode(CULL_CW);
+    RCache.set_Stencil(TRUE, D3DCMP_LESSEQUAL, dwLightMarkerID, 0x01, 0xff,
+                       D3DSTENCILOP_KEEP, D3DSTENCILOP_KEEP, D3DSTENCILOP_REPLACE);
+    draw_volume(L);
+
+    // Frontfaces: if (1 <= stencil && zfail) stencil = 0x1
+    RCache.set_CullMode(CULL_CCW);
+    RCache.set_Stencil(TRUE, D3DCMP_LESSEQUAL, 0x01, 0xff, 0xff,
+                       D3DSTENCILOP_KEEP, D3DSTENCILOP_KEEP, D3DSTENCILOP_REPLACE);
+    draw_volume(L);
+
+    // ── Shade light volume ───────────────────────────────────────────────
+    RCache.set_ColorWriteEnable();
+    RCache.set_CullMode(CULL_CW);
+
+    Fmatrix m_Texgen;
+    u_compute_texgen_screen(m_Texgen);
+    Fmatrix m_Texgen_J;
+    u_compute_texgen_jitter(m_Texgen_J);
+
+    {
+        u32 _id = SE_L_UNSHADOWED;
+        if (L->flags.bShadow)
+        {
+            bool bFullSize = (L->X.S.size == u32(RImplementation.o.smapsize));
+            if (L->X.S.transluent) _id = SE_L_TRANSLUENT;
+            else if (bFullSize)    _id = SE_L_FULLSIZE;
+            else                   _id = SE_L_NORMAL;
+        }
+        RCache.set_Element(shader->E[_id]);
+
+        RCache.set_c("Ldynamic_pos", L_pos.x, L_pos.y, L_pos.z, 1.f / (L_R * L_R));
+        RCache.set_c("Ldynamic_color", L_clr.x, L_clr.y, L_clr.z, L_spec);
+        RCache.set_c("m_texgen", m_Texgen);
+        RCache.set_c("m_texgen_J", m_Texgen_J);
+        RCache.set_c("sss_id", -1);
+
+        RCache.set_CullMode(CULL_CW);
+        RCache.set_Stencil(TRUE, D3DCMP_EQUAL, dwLightMarkerID, 0xff, 0x00);
+        draw_volume(L);
+    }
+
+    increment_light_marker();
 }
 
-void CRenderTarget::accum_spot(class light* /*L*/)
+void CRenderTarget::phase_smap_spot_clear()
 {
-    // Phase 5 stub.
+    m_bViewportOverride = false;
+    VkCommandBuffer cmd = GetFrameCmd();
+    if (m_bRenderingPassActive)
+    {
+        vkCmdEndRendering(cmd);
+        m_bRenderingPassActive = false;
+    }
+
+    // WAR barrier: drain prior FRAGMENT_SHADER reads of rt_smap_depth (sun or previous spot batch)
+    // before the upcoming shadow-map clear & depth writes.
+    if (rt_smap_depth && rt_smap_depth->pZRT &&
+        rt_smap_dsv.currentLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+    {
+        VkImageAspectFlags smapAspect = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+        vk_TransitionImageLayout(cmd, rt_smap_depth->pZRT->image, smapAspect,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+            VK_ACCESS_2_SHADER_READ_BIT,
+            VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT);
+    }
+
+    // Force UNDEFINED so the first phase_smap_spot() in this batch clears the full atlas to 1.0
+    rt_smap_dsv.currentLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (rt_smap_depth && rt_smap_depth->pZRT)
+        rt_smap_depth->pZRT->currentLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (rt_smap_surf && rt_smap_surf->pRT)
+        rt_smap_surf->pRT->currentLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+}
+
+void CRenderTarget::phase_smap_spot(class light* L)
+{
+    if (!L || !rt_smap_surf || !rt_smap_depth) return;
+
+    const int32_t  sx  = (int32_t)L->X.S.posX + 1;
+    const int32_t  sy  = (int32_t)L->X.S.posY + 1;
+    const uint32_t dim = (L->X.S.size > 2) ? (L->X.S.size - 2) : 1;
+
+    // Inverted-Y Vulkan viewport matching DX11 TopLeft=(sx, sy), Size=(dim, dim)
+    m_overrideViewport.x        = (float)sx;
+    m_overrideViewport.y        = (float)(sy + (int32_t)dim);
+    m_overrideViewport.width    = (float)dim;
+    m_overrideViewport.height   = -(float)dim;
+    m_overrideViewport.minDepth = 0.0f;
+    m_overrideViewport.maxDepth = 1.0f;
+
+    m_overrideScissor.offset = { sx, sy };
+    m_overrideScissor.extent = { dim, dim };
+    m_bViewportOverride      = true;
+
+    VkCommandBuffer cmd = GetFrameCmd();
+    if (m_bRenderingPassActive &&
+        RCache.get_ZB()  == &rt_smap_dsv &&
+        RCache.get_RT(0) == rt_smap_surf->pRT)
+    {
+        // Already inside the spot shadow atlas pass — just move viewport/scissor to next cell
+        vkCmdSetViewport(cmd, 0, 1, &m_overrideViewport);
+        vkCmdSetScissor(cmd, 0, 1, &m_overrideScissor);
+    }
+    else
+    {
+        u_setrt(rt_smap_surf, ref_rt(), ref_rt(), &rt_smap_dsv);
+        RCache.set_RT(rt_smap_surf->pRT, 0);
+        RCache.set_ZB(&rt_smap_dsv);
+    }
+
+    RCache.set_CullMode(CULL_CCW);
+    RCache.set_Stencil(FALSE);
+    RCache.set_ColorWriteEnable(FALSE);
+    RCache.set_Z(TRUE);
+    RCache.set_ZWrite(TRUE);
+    RCache.set_ZFunc(D3DCMP_LESSEQUAL);
+}
+
+void CRenderTarget::accum_spot(class light* L)
+{
+    if (!L) return;
+
+    // If this light samples the spot shadow atlas and the atlas is still in
+    // DEPTH_STENCIL_ATTACHMENT_OPTIMAL, close the smap pass and transition to SHADER_READ_ONLY.
+    if (L->flags.bShadow && rt_smap_depth && rt_smap_depth->pZRT &&
+        rt_smap_dsv.currentLayout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+    {
+        m_bViewportOverride = false;
+        VkCommandBuffer cmd = GetFrameCmd();
+        if (m_bRenderingPassActive)
+        {
+            vkCmdEndRendering(cmd);
+            m_bRenderingPassActive = false;
+        }
+
+        VkImageAspectFlags smapAspect = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+        vk_TransitionImageLayout(cmd, rt_smap_depth->pZRT->image, smapAspect,
+            rt_smap_dsv.currentLayout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+        rt_smap_depth->pZRT->currentLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        rt_smap_dsv.currentLayout          = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+        if (rt_smap_surf && rt_smap_surf->pRT && rt_smap_surf->pRT->image &&
+            rt_smap_surf->pRT->currentLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+        {
+            vk_TransitionImageLayout(cmd, rt_smap_surf->pRT->image, VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        }
+    }
+
+    phase_accumulator();
+    RImplementation.stats.l_visible++;
+
+    ref_shader shader;
+    if (IRender_Light::OMNIPART == L->flags.type)
+    {
+        shader = L->s_point;
+        if (!shader) shader = s_accum_point;
+    }
+    else
+    {
+        shader = L->s_spot;
+        if (!shader) shader = s_accum_spot;
+    }
+    if (!shader || !s_accum_mask) return;
+
+    // ── Mask by stencil (Carmack's reverse) ──────────────────────────────
+    {
+        RCache.set_xform_world(L->m_xform);
+        RCache.set_xform_view(Device.mView);
+        RCache.set_xform_project(Device.mProject);
+        enable_scissor(L);
+        enable_dbt_bounds(L);
+
+        RCache.set_Element(s_accum_mask->E[SE_MASK_SPOT]);
+
+        // Backfaces: if (stencil >= 1 && zfail) stencil = light_id
+        RCache.set_CullMode(CULL_CW);
+        RCache.set_Stencil(TRUE, D3DCMP_LESSEQUAL, dwLightMarkerID, 0x01, 0xff,
+                           D3DSTENCILOP_KEEP, D3DSTENCILOP_KEEP, D3DSTENCILOP_REPLACE);
+        draw_volume(L);
+
+        // Frontfaces: if (stencil >= light_id && zfail) stencil = 0x1
+        RCache.set_CullMode(CULL_CCW);
+        RCache.set_Stencil(TRUE, D3DCMP_LESSEQUAL, 0x01, 0xff, 0xff,
+                           D3DSTENCILOP_KEEP, D3DSTENCILOP_KEEP, D3DSTENCILOP_REPLACE);
+        draw_volume(L);
+    }
+
+    // ── Shade light volume ───────────────────────────────────────────────
+    RCache.set_ColorWriteEnable();
+    RCache.set_CullMode(CULL_CW);
+
+    Fmatrix m_Texgen;
+    u_compute_texgen_screen(m_Texgen);
+    Fmatrix m_Texgen_J;
+    u_compute_texgen_jitter(m_Texgen_J);
+
+    // Shadow xform + projective lmap xform
+    Fmatrix m_Shadow, m_Lmap;
+    {
+        float smapsize   = float(RImplementation.o.smapsize);
+        float fTexelOffs = 0.5f / smapsize;
+        float view_dim   = float(L->X.S.size - 2) / smapsize;
+        float view_sx    = float(L->X.S.posX + 1) / smapsize;
+        float view_sy    = float(L->X.S.posY + 1) / smapsize;
+        float fRange     = 1.f * ps_r2_ls_depth_scale;
+        float fBias      = ps_r2_ls_depth_bias;
+        Fmatrix m_TexelAdjust = {
+            view_dim / 2.f,  0.0f,            0.0f,   0.0f,
+            0.0f,           -view_dim / 2.f,  0.0f,   0.0f,
+            0.0f,            0.0f,            fRange, 0.0f,
+            view_dim / 2.f + view_sx + fTexelOffs,
+            view_dim / 2.f + view_sy + fTexelOffs,
+            fBias, 1.0f
+        };
+
+        Fmatrix xf_view = L->X.S.view;
+        Fmatrix xf_project;
+        xf_project.mul(m_TexelAdjust, L->X.S.project);
+        m_Shadow.mul(xf_view, Device.mInvView);
+        m_Shadow.mulA_44(xf_project);
+
+        view_dim = 1.f;
+        view_sx  = 0.f;
+        view_sy  = 0.f;
+        Fmatrix m_TexelAdjust2 = {
+            view_dim / 2.f,  0.0f,            0.0f,   0.0f,
+            0.0f,           -view_dim / 2.f,  0.0f,   0.0f,
+            0.0f,            0.0f,            fRange, 0.0f,
+            view_dim / 2.f + view_sx + fTexelOffs,
+            view_dim / 2.f + view_sy + fTexelOffs,
+            fBias, 1.0f
+        };
+
+        xf_project.mul(m_TexelAdjust2, L->X.S.project);
+        m_Lmap.mul(xf_view, Device.mInvView);
+        m_Lmap.mulA_44(xf_project);
+    }
+
+    Fvector L_clr, L_pos;
+    L_clr.set(L->color.r, L->color.g, L->color.b);
+    L_clr.mul(L->get_LOD());
+    float L_spec = u_diffuse2s(L_clr);
+    Device.mView.transform_tiny(L_pos, L->position);
+
+    {
+        u32 _id = SE_L_UNSHADOWED;
+        if (L->flags.bShadow)
+        {
+            bool bFullSize = (L->X.S.size == u32(RImplementation.o.smapsize));
+            if (L->X.S.transluent) _id = SE_L_TRANSLUENT;
+            else if (bFullSize)    _id = SE_L_FULLSIZE;
+            else                   _id = SE_L_NORMAL;
+        }
+        else
+        {
+            m_Shadow = m_Lmap;
+        }
+        RCache.set_Element(shader->E[_id]);
+
+        RCache.set_CullMode(CULL_CW);
+
+        float att_R      = L->range * 0.95f;
+        float att_factor = 1.f / (att_R * att_R);
+        RCache.set_c("Ldynamic_pos", L_pos.x, L_pos.y, L_pos.z, att_factor);
+        RCache.set_c("Ldynamic_color", L_clr.x, L_clr.y, L_clr.z, L_spec);
+        RCache.set_c("m_texgen", m_Texgen);
+        RCache.set_c("m_texgen_J", m_Texgen_J);
+        RCache.set_c("m_shadow", m_Shadow);
+        RCache.set_ca("m_lmap", 0, m_Lmap._11, m_Lmap._21, m_Lmap._31, m_Lmap._41);
+        RCache.set_ca("m_lmap", 1, m_Lmap._12, m_Lmap._22, m_Lmap._32, m_Lmap._42);
+        RCache.set_c("sss_id", -1);
+
+        RCache.set_Stencil(TRUE, D3DCMP_LESSEQUAL, dwLightMarkerID, 0xff, 0x00);
+        draw_volume(L);
+    }
+
+    increment_light_marker();
 }
 
 void CRenderTarget::phase_smap_direct(class light* L, u32 sub_phase, VkRenderingFlags flags)
 {
+    m_bViewportOverride = false;
     if (strstr(Core.Params, "-pb_no_smap")) {
     // Skip the smap pass entirely — just end any active pass and bail.
     VkCommandBuffer c = GetFrameCmd();
@@ -1584,6 +2054,181 @@ void CRenderTarget::phase_smap_direct_end_secondary()
     g_vkCmdSetFrontFace(cmd, VK_FRONT_FACE_CLOCKWISE);
     RCache.set_RT(rt_smap_surf->pRT, 0);
     RCache.set_ZB(&rt_smap_dsv);
+    RCache.set_CullMode(CULL_CCW);
+    RCache.set_Stencil(FALSE);
+    RCache.set_ColorWriteEnable();
+    RCache.set_Z(TRUE);
+    RCache.set_ZWrite(TRUE);
+    RCache.set_ZFunc(D3DCMP_LESSEQUAL);
+}
+
+void CRenderTarget::phase_smap_copy_to_cache(u32 cascade_ind)
+{
+    if (cascade_ind >= CHW::VK_SMAP_MAX_CASCADES || strstr(Core.Params, "-pb_no_smap"))
+        return;
+
+    VkCommandBuffer cmd = GetFrameCmd();
+    if (m_bRenderingPassActive) { vkCmdEndRendering(cmd); m_bRenderingPassActive = false; }
+
+    const u32 smapW = rt_smap_surf->pRT->width;
+    const u32 smapH = rt_smap_surf->pRT->height;
+
+    if (!rt_smap_static_cache[cascade_ind])
+    {
+        string64 name;
+        xr_sprintf(name, "$user$smap_static_cache_%u", cascade_ind);
+        rt_smap_static_cache[cascade_ind].create(name, smapW, smapH, D3DFMT_D24X8);
+    }
+
+    VkDSVWrapper* cacheDsv = static_cast<VkDSVWrapper*>(rt_smap_static_cache[cascade_ind]->pZRT);
+    if (!cacheDsv || !cacheDsv->image || !rt_smap_dsv.image)
+        return;
+
+    const bool fmtHasStencil =
+        (rt_smap_dsv.format == VK_FORMAT_D24_UNORM_S8_UINT  ||
+         rt_smap_dsv.format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+         rt_smap_dsv.format == VK_FORMAT_D16_UNORM_S8_UINT);
+    const VkImageAspectFlags depthAspect = VK_IMAGE_ASPECT_DEPTH_BIT | (fmtHasStencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0u);
+
+    // Transition live smap depth -> TRANSFER_SRC
+    vk_TransitionImageLayout(cmd, rt_smap_dsv.image, depthAspect,
+        rt_smap_dsv.currentLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+        VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+        VK_ACCESS_2_TRANSFER_READ_BIT);
+
+    // Transition cache depth -> TRANSFER_DST (discard previous contents)
+    const VkPipelineStageFlags2 cacheSrcStage = (cacheDsv->currentLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+        ? VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT
+        : VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    const VkAccessFlags2 cacheSrcAccess = (cacheDsv->currentLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+        ? 0
+        : VK_ACCESS_2_TRANSFER_READ_BIT;
+    vk_TransitionImageLayout(cmd, cacheDsv->image, depthAspect,
+        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        cacheSrcStage, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+        cacheSrcAccess, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+
+    VkImageCopy region{};
+    region.srcSubresource.aspectMask     = depthAspect;
+    region.srcSubresource.mipLevel       = 0;
+    region.srcSubresource.baseArrayLayer = 0;
+    region.srcSubresource.layerCount     = 1;
+    region.dstSubresource                = region.srcSubresource;
+    region.extent                        = { smapW, smapH, 1 };
+
+    vkCmdCopyImage(cmd,
+        rt_smap_dsv.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        cacheDsv->image,   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        1, &region);
+
+    // Cache stays in TRANSFER_SRC_OPTIMAL for subsequent cache-hit copies
+    vk_TransitionImageLayout(cmd, cacheDsv->image, depthAspect,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+        VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    cacheDsv->currentLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+
+    // Live smap depth returns to DEPTH_STENCIL_ATTACHMENT_OPTIMAL so dynamic casters can LOAD on top
+    vk_TransitionImageLayout(cmd, rt_smap_dsv.image, depthAspect,
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+        VK_ACCESS_2_TRANSFER_READ_BIT,
+        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+    rt_smap_dsv.currentLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+}
+
+void CRenderTarget::phase_smap_load_from_cache(u32 cascade_ind)
+{
+    if (cascade_ind >= CHW::VK_SMAP_MAX_CASCADES || strstr(Core.Params, "-pb_no_smap"))
+        return;
+
+    VkCommandBuffer cmd = GetFrameCmd();
+    if (m_bRenderingPassActive) { vkCmdEndRendering(cmd); m_bRenderingPassActive = false; }
+
+    if (!rt_smap_static_cache[cascade_ind])
+        return;
+
+    VkDSVWrapper* cacheDsv = static_cast<VkDSVWrapper*>(rt_smap_static_cache[cascade_ind]->pZRT);
+    if (!cacheDsv || !cacheDsv->image || !rt_smap_dsv.image)
+        return;
+
+    const u32 smapW = rt_smap_surf->pRT->width;
+    const u32 smapH = rt_smap_surf->pRT->height;
+
+    const bool fmtHasStencil =
+        (rt_smap_dsv.format == VK_FORMAT_D24_UNORM_S8_UINT  ||
+         rt_smap_dsv.format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+         rt_smap_dsv.format == VK_FORMAT_D16_UNORM_S8_UINT);
+    const VkImageAspectFlags depthAspect = VK_IMAGE_ASPECT_DEPTH_BIT | (fmtHasStencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0u);
+
+    // Order after any prior fragment shader reads or depth writes on rt_smap_depth, discard old contents
+    vk_TransitionImageLayout(cmd, rt_smap_dsv.image, depthAspect,
+        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+        VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+        0, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+
+    VkImageCopy region{};
+    region.srcSubresource.aspectMask     = depthAspect;
+    region.srcSubresource.mipLevel       = 0;
+    region.srcSubresource.baseArrayLayer = 0;
+    region.srcSubresource.layerCount     = 1;
+    region.dstSubresource                = region.srcSubresource;
+    region.extent                        = { smapW, smapH, 1 };
+
+    vkCmdCopyImage(cmd,
+        cacheDsv->image,   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        rt_smap_dsv.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        1, &region);
+
+    // Transition live smap depth -> DEPTH_STENCIL_ATTACHMENT_OPTIMAL (ready for LOAD or accum transition)
+    vk_TransitionImageLayout(cmd, rt_smap_dsv.image, depthAspect,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+        VK_ACCESS_2_TRANSFER_WRITE_BIT,
+        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+    rt_smap_dsv.currentLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
+    // Keep rt_smap_surf in COLOR_ATTACHMENT_OPTIMAL if no dynamic pass opens later (accum_direct_cascade expects it)
+    if (rt_smap_surf && rt_smap_surf->pRT && rt_smap_surf->pRT->currentLayout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+    {
+        vk_TransitionImageLayout(cmd, rt_smap_surf->pRT->image, VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            0, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        rt_smap_surf->pRT->currentLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    }
+}
+
+void CRenderTarget::phase_smap_direct_resume(VkRenderingFlags flags)
+{
+    if (strstr(Core.Params, "-pb_no_smap"))
+    {
+        VkCommandBuffer c = GetFrameCmd();
+        if (m_bRenderingPassActive) { vkCmdEndRendering(c); m_bRenderingPassActive = false; }
+        return;
+    }
+
+    VkCommandBuffer cmd = GetFrameCmd();
+    if (m_bRenderingPassActive) { vkCmdEndRendering(cmd); m_bRenderingPassActive = false; }
+
+    // Keep rt_smap_dsv in DEPTH_STENCIL_ATTACHMENT_OPTIMAL so u_setrt opens with LOAD_OP_LOAD
+    rt_smap_surf->pRT->currentLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+    const u32 smapW = rt_smap_surf->pRT->width;
+    const u32 smapH = rt_smap_surf->pRT->height;
+    u_setrt(smapW, smapH,
+        rt_smap_surf->pRT,
+        nullptr, nullptr,
+        &rt_smap_dsv, flags);
+
+    RCache.set_RT(rt_smap_surf->pRT, 0);
+    RCache.set_ZB(&rt_smap_dsv);
+
     RCache.set_CullMode(CULL_CCW);
     RCache.set_Stencil(FALSE);
     RCache.set_ColorWriteEnable();
@@ -1946,6 +2591,7 @@ void CRenderTarget::accum_direct_blend()
 
 void CRenderTarget::accum_direct_finalize()
 {
+    m_bViewportOverride = false;
     VkCommandBuffer cmd = GetFrameCmd();
     if (m_bRenderingPassActive) { vkCmdEndRendering(cmd); m_bRenderingPassActive = false; }
 
@@ -2160,19 +2806,27 @@ void vk_EnsureRenderPassActive(VkCommandBuffer cmd)
             Device.dwFrame, HW.m_vkCurrentImageIndex,
             (colorAttachments[0].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD) ? "LOAD" : "CLEAR");
 
-    VkViewport viewport{};
-    viewport.x        = 0.0f;
-    viewport.y        = (float)area.height;
-    viewport.width    = (float)area.width;
-    viewport.height   = -(float)area.height;
-    viewport.minDepth = 0.0f;
-    viewport.maxDepth = 1.0f;
-    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    if (render->Target->m_bViewportOverride)
+    {
+        vkCmdSetViewport(cmd, 0, 1, &render->Target->m_overrideViewport);
+        vkCmdSetScissor(cmd, 0, 1, &render->Target->m_overrideScissor);
+    }
+    else
+    {
+        VkViewport viewport{};
+        viewport.x        = 0.0f;
+        viewport.y        = (float)area.height;
+        viewport.width    = (float)area.width;
+        viewport.height   = -(float)area.height;
+        viewport.minDepth = 0.0f;
+        viewport.maxDepth = 1.0f;
+        vkCmdSetViewport(cmd, 0, 1, &viewport);
 
-    VkRect2D scissor{};
-    scissor.offset = {0, 0};
-    scissor.extent = area;
-    vkCmdSetScissor(cmd, 0, 1, &scissor);
+        VkRect2D scissor{};
+        scissor.offset = {0, 0};
+        scissor.extent = area;
+        vkCmdSetScissor(cmd, 0, 1, &scissor);
+    }
 
     if (!RCache.get_RT(0))
     {

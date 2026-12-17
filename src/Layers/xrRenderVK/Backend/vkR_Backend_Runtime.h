@@ -58,6 +58,9 @@ struct VkRecordContext {
     ID3DVertexBuffer* vb = nullptr;
     ID3DIndexBuffer* ib = nullptr;
     u32 vb_stride = 0;
+    // Tracks what is actually bound at binding 0 in m_activeCmdBuffer (reset on cmdbuf switch / InvalidateCtx / ExecuteCommands)
+    VkBuffer m_cmdBoundVB = VK_NULL_HANDLE;
+    u32      m_cmdBoundVBStride = 0;
 
     struct StreamState {
         VkBuffer     VBuffer;
@@ -71,7 +74,7 @@ struct VkRecordContext {
 
     u32 blend_enable = 0, blend_src = 0, blend_dst = 0, blend_op = 0;
     u32 blend_src_alpha = 0, blend_dst_alpha = 0, blend_op_alpha = 0;
-    u32 colorwrite_mask = 0, alpha_ref = 0;
+    u32 colorwrite_mask = 0xF, alpha_ref = 0;
     u32 z_enable = 0, z_write_enable = 0, z_func = 0;
     u32 cull_mode = 0;
     u32 fill_mode = 0;
@@ -325,15 +328,19 @@ ICF void CBackend::set_Vertices(ID3DVertexBuffer* _vb, u32 _vb_stride)
 #endif
         m_ctx->vb = _vb;
         m_ctx->vb_stride = _vb_stride;
+    }
 
-        // Vulkan Binding
-        if (_vb && m_ctx->m_activeCmdBuffer)
-        {
-            VkDeviceSize vkOffset = 0;
-            VkDeviceSize vkSize = _vb->size;
-            VkDeviceSize vkStride = _vb_stride;
-            g_vkCmdBindVertexBuffers2(m_ctx->m_activeCmdBuffer, 0, 1, &_vb->buffer, &vkOffset, &vkSize, &vkStride);
-        }
+    // Vulkan Binding — check against what is actually bound on m_activeCmdBuffer, not just
+    // m_ctx->vb, so switching command buffers or returning from vkCmdExecuteCommands always rebinds.
+    if (_vb && _vb->buffer != VK_NULL_HANDLE && m_ctx->m_activeCmdBuffer &&
+        (m_ctx->m_cmdBoundVB != _vb->buffer || m_ctx->m_cmdBoundVBStride != _vb_stride))
+    {
+        VkDeviceSize vkOffset = 0;
+        VkDeviceSize vkSize = _vb->size;
+        VkDeviceSize vkStride = _vb_stride;
+        g_vkCmdBindVertexBuffers2(m_ctx->m_activeCmdBuffer, 0, 1, &_vb->buffer, &vkOffset, &vkSize, &vkStride);
+        m_ctx->m_cmdBoundVB       = _vb->buffer;
+        m_ctx->m_cmdBoundVBStride = _vb_stride;
     }
 }
 
@@ -620,7 +627,11 @@ IC void CBackend::set_AlphaRef(u32 _value)
 // Cache the value; the pipeline cache picks it up at compile time.
 IC void CBackend::set_ColorWriteEnable(u32 _mask)
 {
-    m_ctx->colorwrite_mask = _mask;
+    if (m_ctx->colorwrite_mask != _mask)
+    {
+        m_ctx->colorwrite_mask = _mask;
+        m_ctx->m_pipelineDirty = true;
+    }
 }
 
 // ─── set_Scissor ──────────────────────────────────────────────────────────────
@@ -1159,6 +1170,20 @@ IC void CBackend::Render(D3DPRIMITIVETYPE _T, u32 baseV, u32 startV, u32 countV,
         }
     }
 
+    // ─── DEFINITIVE VERTEX BUFFER BINDING ───
+    // Guarantee binding 0 + dynamic stride are bound on m_activeCmdBuffer even if
+    // set_Vertices() ran before SetActiveCommandBuffer() or vkCmdExecuteCommands().
+    if (m_ctx->vb && m_ctx->vb->buffer != VK_NULL_HANDLE &&
+        (m_ctx->m_cmdBoundVB != m_ctx->vb->buffer || m_ctx->m_cmdBoundVBStride != m_ctx->vb_stride))
+    {
+        VkDeviceSize vkOffset = 0;
+        VkDeviceSize vkSize   = m_ctx->vb->size;
+        VkDeviceSize vkStride = m_ctx->vb_stride;
+        g_vkCmdBindVertexBuffers2(m_ctx->m_activeCmdBuffer, 0, 1, &m_ctx->vb->buffer, &vkOffset, &vkSize, &vkStride);
+        m_ctx->m_cmdBoundVB       = m_ctx->vb->buffer;
+        m_ctx->m_cmdBoundVBStride = m_ctx->vb_stride;
+    }
+
     // ─── DEFINITIVE INDEX BUFFER BINDING ───
     // Bind the index buffer for THIS draw (do not rely on set_Indices' change-guard,
     // which can skip rebinding when the ib pointer is unchanged across frames/cmdbufs).
@@ -1204,6 +1229,17 @@ IC void CBackend::Render(D3DPRIMITIVETYPE _T, u32 startV, u32 PC)
         // It was forcing redundant constant uploads on every single UI draw call, destroying CPU performance.
     }
     vk_FlushDescriptors(m_ctx->m_activeCmdBuffer);
+
+    if (m_ctx->vb && m_ctx->vb->buffer != VK_NULL_HANDLE &&
+        (m_ctx->m_cmdBoundVB != m_ctx->vb->buffer || m_ctx->m_cmdBoundVBStride != m_ctx->vb_stride))
+    {
+        VkDeviceSize vkOffset = 0;
+        VkDeviceSize vkSize   = m_ctx->vb->size;
+        VkDeviceSize vkStride = m_ctx->vb_stride;
+        g_vkCmdBindVertexBuffers2(m_ctx->m_activeCmdBuffer, 0, 1, &m_ctx->vb->buffer, &vkOffset, &vkSize, &vkStride);
+        m_ctx->m_cmdBoundVB       = m_ctx->vb->buffer;
+        m_ctx->m_cmdBoundVBStride = m_ctx->vb_stride;
+    }
 
 #endif
 

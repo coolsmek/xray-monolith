@@ -24,6 +24,12 @@ void light::vis_prepare()
         vis.pending = false;
         return;
     }
+#if defined(USE_VK)
+    // TODO: real VkQueryPool occlusion testing is deferred; fail-open so lights aren't culled.
+    vis.visible = true;
+    vis.pending = false;
+    return;
+#endif
     if (!flags.bOccq || flags.bHudMode)
     {
         vis.visible = true;

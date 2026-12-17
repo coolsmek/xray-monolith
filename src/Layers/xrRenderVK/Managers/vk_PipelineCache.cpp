@@ -322,7 +322,7 @@ VkPipeline vk_PipelineCacheManager::BindCurrentState(VkCommandBuffer cmdBuffer, 
         debugDesc.srcBlendAlpha = ctx->blend_src_alpha;
         debugDesc.dstBlendAlpha = ctx->blend_dst_alpha;
         debugDesc.blendOpAlpha = ctx->blend_op_alpha;
-        debugDesc.colorWriteMask = ctx->colorwrite_mask;
+        debugDesc.colorWriteMask = (ctx->colorwrite_mask == u32(-1)) ? 0xFu : (ctx->colorwrite_mask & 0xFu);
 
         VERIFY(memcmp(&debugDesc, &ctx->m_lastDesc, sizeof(vk_PipelineStateDesc)) == 0);
 #endif
@@ -350,7 +350,7 @@ VkPipeline vk_PipelineCacheManager::BindCurrentState(VkCommandBuffer cmdBuffer, 
     desc.srcBlendAlpha = ctx->blend_src_alpha;
     desc.dstBlendAlpha = ctx->blend_dst_alpha;
     desc.blendOpAlpha = ctx->blend_op_alpha;
-    desc.colorWriteMask = ctx->colorwrite_mask;
+    desc.colorWriteMask = (ctx->colorwrite_mask == u32(-1)) ? 0xFu : (ctx->colorwrite_mask & 0xFu);
 
     // FIX 1.2: Populate RT formats from currently-bound render targets.
     // This ensures G-Buffer pipelines (3 RTs) and final-pass pipelines (1 RT) hash separately
@@ -901,10 +901,8 @@ vk_PipelineCacheManager::PipelineEntry vk_PipelineCacheManager::CompilePipeline(
     for (uint32_t i = 0; i < numAttachments; ++i)
     {
         blendAttachments[i] = {};
-        blendAttachments[i].colorWriteMask = desc.colorWriteMask
-            ? desc.colorWriteMask
-            : (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-               VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT);
+        // D3DCOLORWRITEENABLE_* bits map 1:1 to VK_COLOR_COMPONENT_*_BIT; 0 = no color writes.
+        blendAttachments[i].colorWriteMask = desc.colorWriteMask & 0xFu;
 
         if (desc.blendEnable == TRUE)
         {

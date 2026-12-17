@@ -38,6 +38,23 @@ public:
     ref_rt rt_smap_depth;
     ref_rt rt_smap_depth_minmax; // dummy for phase_combine
 
+    // Increment 17F: per-cascade cached static shadow-map depth RTs (lazily allocated)
+    ref_rt rt_smap_static_cache[CHW::VK_SMAP_MAX_CASCADES];
+    struct SunCascadeStaticCache
+    {
+        bool        valid            = false;
+        Fmatrix     xform            = Fidentity;
+        float       bias             = 0.f;
+        Fvector     cam_pos          = { 0.f, 0.f, 0.f };
+        Fvector     L_dir            = { 0.f, -1.f, 0.f };
+        float       size             = 0.f;
+        float       z_far            = 0.f;
+        float       dist             = 0.f;
+        const void* outdoor_sector   = nullptr;
+    };
+    SunCascadeStaticCache m_sunStaticCache[CHW::VK_SMAP_MAX_CASCADES];
+    u32                   m_sunStaticCacheRebuildFrame = 0;
+
     // dummy textures
     ref_texture t_dummy_material;
     ref_texture t_dummy_sunmask;
@@ -75,9 +92,38 @@ public:
     bool        m_bLumPoolInitialized;
 
     // ── Accumulation pass resources ────────────────────────────────────────
+    IBlender*   b_accum_point;
+    IBlender*   b_accum_spot;
     ref_shader  s_accum_direct;
     ref_shader  s_accum_mask;
+    ref_shader  s_accum_point;
+    ref_shader  s_accum_spot;
     ref_shader  s_occq;
+
+    ID3DVertexBuffer* g_accum_point_vb;
+    ID3DIndexBuffer*  g_accum_point_ib;
+    ref_geom          g_accum_point;
+
+    ID3DVertexBuffer* g_accum_spot_vb;
+    ID3DIndexBuffer*  g_accum_spot_ib;
+    ref_geom          g_accum_spot;
+
+    ID3DVertexBuffer* g_accum_omnip_vb;
+    ID3DIndexBuffer*  g_accum_omnip_ib;
+    ref_geom          g_accum_omnipart;
+
+    // Optional atlas sub-rect viewport/scissor override (used by phase_smap_spot).
+    // Honored by u_setrt() and vk_EnsureRenderPassActive(), cleared on pass switches.
+    bool        m_bViewportOverride;
+    VkViewport  m_overrideViewport;
+    VkRect2D    m_overrideScissor;
+
+    void accum_point_geom_create();
+    void accum_point_geom_destroy();
+    void accum_spot_geom_create();
+    void accum_spot_geom_destroy();
+    void accum_omnip_geom_create();
+    void accum_omnip_geom_destroy();
 
     CRenderTarget();
     virtual ~CRenderTarget();
@@ -118,12 +164,11 @@ public:
     void accum_spot(class light* L);
     void accum_reflected(class light* L) {}
 
-    // ── Phase 5 stubs — referenced by lights_render.cpp and R_sun.cpp ───
-    // All take the parameters from the actual call sites.
+    // ── Phase 5 / Increment 18 — point/spot lights & shadow maps ────────
     void reset_light_marker(bool bResetStencil = false);
     void increment_light_marker();
-    void phase_smap_spot_clear()                                    {}
-    void phase_smap_spot(class light* /*L*/)                        {}
+    void phase_smap_spot_clear();
+    void phase_smap_spot(class light* L);
     void phase_smap_spot_tsh(class light* /*L*/)                    {}
     void accum_volumetric_lv(class light* /*L*/)                    {}
     void accum_volumetric(class light* /*L*/)                       {}
@@ -132,13 +177,20 @@ public:
     // MT shadow: close the SECONDARY-contents smap pass after vkCmdExecuteCommands.
     // Any later primary draw (grass, tsh) lazily reopens it inline with LOAD.
     void phase_smap_direct_end_secondary();
+    // Increment 17F: cached static shadow map copy / load / resume-for-dynamic helpers
+    void phase_smap_copy_to_cache(u32 cascade_ind);
+    void phase_smap_load_from_cache(u32 cascade_ind);
+    void phase_smap_direct_resume(VkRenderingFlags flags = 0);
     void phase_accumulator();
     void accum_direct_cascade(u32 sub_phase, const Fmatrix& xf, const Fmatrix& xfPrev, float bias);
     void accum_direct_blend();
     void accum_direct_finalize();
 
-    void draw_volume(class light* /*L*/)                            {}
+    void draw_volume(class light* L);
+    BOOL enable_scissor(class light* /*L*/)                         { return FALSE; }
+    void enable_dbt_bounds(class light* /*L*/)                      {}
     void u_compute_texgen_screen(Fmatrix& m_Texgen);
+    void u_compute_texgen_jitter(Fmatrix& m_Texgen_J);
     bool need_to_render_sunshafts()                                 { return false; }
 
     // Virtual stub overrides from IRender_Target

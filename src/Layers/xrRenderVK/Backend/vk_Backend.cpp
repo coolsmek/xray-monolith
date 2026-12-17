@@ -13,6 +13,8 @@ thread_local VkRecordContext* CBackend::m_ctx = &g_vkPrimaryContext;
 void CBackend::SetActiveCommandBuffer(VkCommandBuffer cmd)
 {
     m_ctx->m_activeCmdBuffer = cmd;
+    m_ctx->m_cmdBoundVB       = VK_NULL_HANDLE;
+    m_ctx->m_cmdBoundVBStride = 0;
     //comment out ResetDynamicStateCache to validate increment 3 of MT G-Buffer rendering 
     // -> triggers the expected geometry corruption symptom
     PipelineCache.ResetDynamicStateCache(m_ctx);
@@ -61,6 +63,7 @@ void CBackend::InvalidateCtx()
     c->pZB = nullptr;
 
     c->decl = nullptr; c->vb = nullptr; c->ib = nullptr; c->vb_stride = 0;
+    c->m_cmdBoundVB = VK_NULL_HANDLE; c->m_cmdBoundVBStride = 0;
     c->state = nullptr; c->ps = nullptr; c->vs = nullptr; c->gs = nullptr; c->cs = nullptr;
     c->ctable = nullptr;
 
@@ -108,6 +111,11 @@ void CBackend::SetVertexStream(u32 streamSlot, VkBufferWrapper* buf, VkDeviceSiz
         VkDeviceSize vkSize = (buf->size > offset) ? (buf->size - offset) : buf->size;
         VkDeviceSize vkStride = stride;
         g_vkCmdBindVertexBuffers2(m_ctx->m_activeCmdBuffer, streamSlot, 1, &buf->buffer, &offset, &vkSize, &vkStride);
+        if (streamSlot == 0)
+        {
+            m_ctx->m_cmdBoundVB       = buf->buffer;
+            m_ctx->m_cmdBoundVBStride = stride;
+        }
     }
 }
 
@@ -122,6 +130,12 @@ ID3DState* ID3DState::Create(const SimulatorStates& state_code)
 {
     ID3DState* out = xr_new<ID3DState>();
     const auto& states = state_code.GetStates();
+
+    // DX10/11 pass states are complete blend-state objects: an unspecified
+    // RenderTargetWriteMask means "write all channels". Mirror that so a
+    // preceding mask pass's colorwrite=0 never leaks into later passes.
+    out->colorwrite_mask = 0xF;
+    out->flags |= F_COLORWRITE;
 
     for (const auto& S : states)
     {
