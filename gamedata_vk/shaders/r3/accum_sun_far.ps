@@ -15,6 +15,8 @@
 
 #include "shadow.h"
 uniform float3	view_shadow_proj;
+// VK stable far cascade: x = fade start (view-space distance), y = 1/(end-start), z = enable (0 = legacy square-edge fade)
+uniform float4	sun_far_fade;
 
 
 #ifdef USE_SUNFILTER
@@ -64,13 +66,17 @@ float4 main ( v2p_volume I ) : SV_Target
 
 	// Far edge fading code (smoothly fade all 4 XY borders and near/far Z bounds to unshadowed)
 	float2 	tc_f		= abs( ps_ndc.xy - float2(0.5, 0.5) );
-	float 	border 		= 0.4;
+	bool 	stable_fade	= sun_far_fade.z > 0.5;
+	// Stable mode: the box is camera-centred, so fade by distance and keep only a thin edge guard
+	float 	border 		= stable_fade ? 0.48 : 0.4;
 	float 	fac_x 		= 1.0 - saturate( ( tc_f.x - border ) / ( 0.5 - border ) );
 	float 	fac_y 		= 1.0 - saturate( ( tc_f.y - border ) / ( 0.5 - border ) );
 	float 	fac_z_near 	= saturate( ps_ndc.z / 0.05 );
-	float 	fac_z_far 	= 1.0 - saturate( ( ps_ndc.z - 0.85 ) / 0.15 );
+	float 	z_far_start = stable_fade ? 0.97 : 0.85;
+	float 	fac_z_far 	= 1.0 - saturate( ( ps_ndc.z - z_far_start ) / ( 1.0 - z_far_start ) );
+	float 	fac_dist 	= stable_fade ? 1.0 - saturate( ( length( _P.xyz ) - sun_far_fade.x ) * sun_far_fade.y ) : 1.0;
 
-	sh = lerp( 1.0, sh, fac_x * fac_y * fac_z_near * fac_z_far );
+	sh = lerp( 1.0, sh, fac_x * fac_y * fac_z_near * fac_z_far * fac_dist );
 	s *= sh;
 	//\ Far edge fading code
 

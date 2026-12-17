@@ -1827,7 +1827,7 @@ void CRenderTarget::accum_direct_cascade(u32 sub_phase, const Fmatrix& xf, const
         for (u32 i = 0; i < ver_count; ++i)
         {
             Fvector3 c = cuboid_corners[i];
-            if (ps_r2_sun_cascade_ext && c.z < 0.99f)
+            if ((ps_r2_sun_cascade_ext || ps_r2_sun_cascade_stable) && c.z < 0.99f)
                 c.z = 0.0f;
             Fvector3 tmp_vec;
             inv_XDcombine.transform(tmp_vec, c);
@@ -1868,6 +1868,16 @@ void CRenderTarget::accum_direct_cascade(u32 sub_phase, const Fmatrix& xf, const
             view_projlightspace.set(0, 1, 0, 0);
 
         RCache.set_c("view_shadow_proj", view_projlightspace);
+
+        // Stable far cascade (R_sun.cpp): camera-centred box of width 2*size (radius R = size), fade over [0.85R, R]
+        const xr_vector<sun::cascade>& cascades = RImplementation.m_sun_cascades;
+        if (ps_r2_sun_cascade_stable && !cascades.empty())
+        {
+            const float R = cascades.back().size;
+            RCache.set_c("sun_far_fade", 0.85f * R, 1.f / (0.15f * R), 1.f, 0.f);
+        }
+        else
+            RCache.set_c("sun_far_fade", 0.f, 0.f, 0.f, 0.f);
     }
 
     if (SE_SUN_NEAR == sub_phase || SE_SUN_MIDDLE == sub_phase)

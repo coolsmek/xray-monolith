@@ -87,6 +87,105 @@ Fvector3 wform(Fmatrix& m, Fvector3 const& v)
 	return r3;
 }
 
+#ifdef USE_VK
+// Increment 17E: caster-culling planes for a stable cascade. Takes the view pyramid (apex at the camera,
+// far base at view depth `depth`) and extrudes it toward the sun (-L_dir) to infinity. Only casters inside
+// this volume can shadow a visible receiver within `depth`. Returns the number of outward-positive planes
+// written. Leaving out any plane is conservative, so degenerate cases simply produce fewer planes.
+static u32 vk_build_sun_swept_view_planes(const Fmatrix& view_proj_inv, const Fvector& cam_pos, const Fvector& cam_dir,
+                                          const Fvector& L_dir, float depth, Fplane* out, u32 max_out)
+{
+	static const float ndc_xy[4][2] = { {-1, -1}, {-1, +1}, {+1, +1}, {+1, -1} };
+
+	Fvector pts[5];
+	pts[0] = cam_pos;
+	for (int i = 0; i < 4; i++)
+	{
+		Fmatrix inv = view_proj_inv;
+		Fvector ray = wform(inv, Fvector().set(ndc_xy[i][0], ndc_xy[i][1], 0.f));
+		ray.sub(cam_pos);
+		float fwd = ray.dotproduct(cam_dir);
+		if (fwd < 1e-6f)
+		{
+			ray = wform(inv, Fvector().set(ndc_xy[i][0], ndc_xy[i][1], 1.f));
+			ray.sub(cam_pos);
+			fwd = ray.dotproduct(cam_dir);
+			if (fwd < 1e-6f || !_finite(fwd))
+				return 0;
+		}
+		pts[1 + i].mad(cam_pos, ray, depth / fwd);
+	}
+
+	// 4 side triangles + far base quad
+	static const int faces[5][4] = { {0, 1, 2, -1}, {0, 2, 3, -1}, {0, 3, 4, -1}, {0, 4, 1, -1}, {1, 2, 3, 4} };
+	static const int face_n[5] = { 3, 3, 3, 3, 4 };
+
+	Fvector cog = { 0, 0, 0 };
+	for (const Fvector& p : pts) cog.add(p);
+	cog.div(5.f);
+
+	Fplane fpl[5];
+	bool kept[5];
+	for (int f = 0; f < 5; f++)
+	{
+		const Fvector& p0 = pts[faces[f][0]];
+		Fvector e1, e2, n;
+		e1.sub(pts[faces[f][1]], p0);
+		e2.sub(pts[faces[f][2]], p0);
+		n.crossproduct(e1, e2);
+		const float len = n.magnitude();
+		if (len < 1e-6f || !_finite(len))
+			return 0;
+		n.div(len);
+		if (n.dotproduct(Fvector().sub(cog, p0)) > 0.f) n.invert();
+		fpl[f].n = n;
+		fpl[f].d = -n.dotproduct(p0);
+		// Faces looking away from the sun stay as boundaries of the swept volume
+		kept[f] = n.dotproduct(L_dir) >= 0.f;
+	}
+
+	u32 count = 0;
+	for (int f = 0; f < 5 && count < max_out; f++)
+		if (kept[f]) out[count++] = fpl[f];
+
+	// Silhouette edges (between a kept and a swept face) extruded along the light direction
+	for (int f = 0; f < 5; f++)
+	{
+		if (!kept[f]) continue;
+		for (int e = 0; e < face_n[f]; e++)
+		{
+			const int a = faces[f][e], b = faces[f][(e + 1) % face_n[f]];
+			for (int g = 0; g < 5; g++)
+			{
+				if (g == f || kept[g]) continue;
+				bool shared = false;
+				for (int k = 0; k < face_n[g] && !shared; k++)
+				{
+					const int c = faces[g][k], d = faces[g][(k + 1) % face_n[g]];
+					shared = (c == a && d == b) || (c == b && d == a);
+				}
+				if (!shared) continue;
+
+				Fvector edge, n;
+				edge.sub(pts[b], pts[a]);
+				n.crossproduct(edge, L_dir);
+				const float len = n.magnitude();
+				if (len > 1e-6f && _finite(len) && count < max_out)
+				{
+					n.div(len);
+					if (n.dotproduct(Fvector().sub(cog, pts[a])) > 0.f) n.invert();
+					out[count].n = n;
+					out[count].d = -n.dotproduct(pts[a]);
+					count++;
+				}
+				break;
+			}
+		}
+	}
+	return count;
+}
+#endif // USE_VK
+
 void CRender::init_cacades()
 {
 	const bool use_4th = (ps_r2_sun_cascade_ext != 0);
@@ -147,6 +246,14 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 	Fvector3& cull_COP = cascade.cull_COP;
 	Fmatrix& cull_xform = cascade.cull_xform;
 	float effective_bias = cascade.bias;
+
+#ifdef USE_VK
+	// Stable mode: 1 = all cascades camera-centred & texel-snapped, 2 = far cascade only
+	const bool stable_cascade = (ps_r2_sun_cascade_stable == 1) ||
+		(ps_r2_sun_cascade_stable == 2 && cascade_ind == m_sun_cascades.size() - 1);
+#else
+	const bool stable_cascade = false;
+#endif
 
 	{
 		PROF_EVENT("Render Cascade: Prepass");
@@ -226,8 +333,9 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 			light_top_plane.build_unit_normal(L_pos, L_dir);
 			float dist = light_top_plane.classify(Device.vCameraPosition);
 
-			float map_size = cascade.size;
-			if (ps_r2_sun_cascade_ext)
+			// In stable mode the box is centred on the camera, so double map_size to keep radius R = cascade.size
+			float map_size = stable_cascade ? (cascade.size * 2.f) : cascade.size;
+			if (ps_r2_sun_cascade_ext || stable_cascade)
 			{
 				// Ensure the ortho near plane stays behind the cascade when looking toward a low sun
 				float min_dist = map_size + 100.f;
@@ -241,29 +349,50 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 				}
 			}
 
-			float z_past_cam = map_size;
-			if (ps_r2_sun_cascade_ext)
+			if (stable_cascade)
 			{
-				float sin_e = _max(_abs(L_dir.y), 0.35f);
-				float cos_e = _sqrt(_max(0.f, 1.f - sin_e * sin_e));
-				float elev_factor = _min(ps_r2_sun_cascade_z_scale_max, _max(1.0f, cos_e / sin_e));
-				z_past_cam = map_size * elev_factor;
+				// Put the camera exactly on the light axis so the ortho box is centred on it
+				L_pos.mad(Device.vCameraPosition, L_dir, -dist);
+				mdir_View.build_camera_dir(L_pos, L_dir, L_up);
+				light_cuboid.light_ray.P = L_pos;
 			}
 
-			float z_far = dist + z_past_cam;
-			if (pOutdoorSector && pOutdoorSector->root())
+			float z_far;
+			if (stable_cascade)
 			{
-				const Fbox& level_box = pOutdoorSector->root()->vis.box;
-				float cam_above_ground = _max(0.f, Device.vCameraPosition.y - level_box.min.y);
-				z_far = _max(z_far, dist + z_past_cam + cam_above_ground * _abs(L_dir.y));
+				// Any receiver within radius R = cascade.size of the camera has light-space depth <= dist + R.
+				// Don't extend z_far to the ground from altitude, or near/mid prisms will project onto distant ground.
+				const bool is_last = (cascade_ind == m_sun_cascades.size() - 1);
+				z_far = dist + (is_last ? (cascade.size * 1.15f) : cascade.size);
+			}
+			else
+			{
+				float z_past_cam = map_size;
+				if (ps_r2_sun_cascade_ext)
+				{
+					float sin_e = _max(_abs(L_dir.y), 0.35f);
+					float cos_e = _sqrt(_max(0.f, 1.f - sin_e * sin_e));
+					float elev_factor = _min(ps_r2_sun_cascade_z_scale_max, _max(1.0f, cos_e / sin_e));
+					z_past_cam = map_size * elev_factor;
+				}
+
+				z_far = dist + z_past_cam;
+				if (pOutdoorSector && pOutdoorSector->root())
+				{
+					const Fbox& level_box = pOutdoorSector->root()->vis.box;
+					float cam_above_ground = _max(0.f, Device.vCameraPosition.y - level_box.min.y);
+					z_far = _max(z_far, dist + z_past_cam + cam_above_ground * _abs(L_dir.y));
+				}
 			}
 
-			if (ps_r2_sun_cascade_ext)
+			if (ps_r2_sun_cascade_ext || stable_cascade)
 			{
-				// Keep physical depth bias (in meters) constant as z_far widens
-				const float nominal_z_range = 500.f + map_size;
+				// Keep physical depth bias (in meters) constant as z_far widens. Stable cascades use the same
+				// metres as the non-stable fit (based on cascade.size, not the doubled map_size)
+				const float base_bias = cascade.bias;
+				const float nominal_z_range = 500.f + cascade.size;
 				const float actual_z_range = _max(1.f, z_far - 0.1f);
-				effective_bias = cascade.bias * (nominal_z_range / actual_z_range);
+				effective_bias = base_bias * (nominal_z_range / actual_z_range);
 			}
 
 			D3DXMatrixOrthoOffCenterLH((D3DXMATRIX*)&mdir_Project, -map_size * 0.5f, map_size * 0.5f, -map_size * 0.5f,
@@ -320,7 +449,41 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 
 
 			Fvector lightXZshift;
-			light_cuboid.compute_caster_model_fixed(cull_planes, lightXZshift, cascade.size, cascade.reset_chain);
+			if (stable_cascade)
+			{
+				lightXZshift.set(0.f, 0.f, 0.f);
+#ifdef USE_VK
+				// Swept view volume first (most selective). The far cascade fades out by distance R in the shader.
+				// Near/mid cascades shade anything inside their light-space prism, so bound the depth by the prism's
+				// farthest point from the camera.
+				{
+					const bool is_last = (cascade_ind == m_sun_cascades.size() - 1);
+					const float R = cascade.size;
+					const float h = _max(dist, z_far - dist);
+					const float sweep_depth = is_last ? (R * 1.01f) : _sqrt(2.f * R * R + h * h);
+					Fplane swept[FRUSTUM_MAXPLANES];
+					const u32 n_swept = vk_build_sun_swept_view_planes(ex_full_inverse, Device.vCameraPosition,
+						Device.vCameraDirection, L_dir, sweep_depth, swept, FRUSTUM_MAXPLANES - 2);
+					for (u32 i = 0; i < n_swept; i++)
+						cull_planes.push_back(swept[i]);
+				}
+#endif
+				// Outward-facing side planes of the camera-centred box; the 2-texel margin covers the snap below
+				const float half = map_size * 0.5f + 2.f * map_size / float(o.smapsize);
+				const Fvector axes[2] = { L_right, L_up };
+				for (const Fvector& axis : axes)
+				{
+					for (float s : { 1.f, -1.f })
+					{
+						Fplane pl;
+						pl.n.mul(axis, s);
+						pl.d = -(pl.n.dotproduct(Device.vCameraPosition) + half);
+						cull_planes.push_back(pl);
+					}
+				}
+			}
+			else
+				light_cuboid.compute_caster_model_fixed(cull_planes, lightXZshift, cascade.size, cascade.reset_chain);
 			Fvector proj_view = Device.vCameraDirection;
 			proj_view.y = 0;
 			proj_view.normalize();
@@ -350,10 +513,12 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 
 			// Create frustum for query
 			cull_frustum._clear();
-			for (u32 p = 0; p < cull_planes.size(); p++)
+			// Stable cascades: swept planes come first; drop trailing box sides if needed to leave room for the caps
+			const u32 max_list_planes = stable_cascade ? u32(FRUSTUM_MAXPLANES - 2) : u32(cull_planes.size());
+			for (u32 p = 0; p < cull_planes.size() && p < max_list_planes; p++)
 				cull_frustum._add(cull_planes[p]);
 
-			if (ps_r2_sun_cascade_ext && cull_planes.size() + 2 <= FRUSTUM_MAXPLANES)
+			if ((ps_r2_sun_cascade_ext || stable_cascade) && u32(cull_frustum.p_count) + 2 <= FRUSTUM_MAXPLANES)
 			{
 				// Cap the ortho prism to the actual [0.1, z_far] light-space depth range
 				Fplane p_near, p_far;
@@ -367,6 +532,19 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 				cull_frustum._add(p_far);
 			}
 
+			if (stable_cascade)
+			{
+				// Snap the world origin to a whole shadow-map texel. The box size is constant, so this alone
+				// keeps rasterisation stable while the camera moves or rotates.
+				Fvector origin_ndc = wform(cull_xform, Fvector().set(0.f, 0.f, 0.f));
+				const float half_texels = float(o.smapsize) * 0.5f;
+				const float tx = origin_ndc.x * half_texels;
+				const float ty = origin_ndc.y * half_texels;
+				Fmatrix snap;
+				snap.translate((floorf(tx + 0.5f) - tx) / half_texels, (floorf(ty + 0.5f) - ty) / half_texels, 0.f);
+				cull_xform.mulA_44(snap);
+			}
+			else
 			{
 				Fvector cam_proj = Device.vCameraPosition;
 				const float align_aim_step_coef = 4.f;
@@ -445,8 +623,9 @@ void CRender::render_sun_cascade(u32 cascade_ind)
         PROF_EVENT("Render Cascade: SMAP traverse");
         phase = PHASE_SMAP;
 		// Drop casters smaller than N shadow-map texels in diameter
+		const float eff_map_size = stable_cascade ? (cascade.size * 2.f) : cascade.size;
 		cascade.GMCascade.i_min_caster_radius = far_perf_cascade
-			? 0.5f * ps_r2_sun_cascade_min_caster_texels * cascade.size / float(o.smapsize)
+			? 0.5f * ps_r2_sun_cascade_min_caster_texels * eff_map_size / float(o.smapsize)
 			: 0.f;
 		cascade.GMCascade.i_skip_lod_children = far_perf_cascade && !!ps_r2_sun_cascade_skip_far_lods;
         cascade.GMCascade.traverse(pOutdoorSector, cascade.cull_frustum, cascade.cull_COP, cascade.cull_xform);

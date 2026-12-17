@@ -47,6 +47,7 @@ extern ECORE_API int ps_r2_sun_cascade_cull_from;
 extern ECORE_API int ps_r2_sun_cascade_skip_tsh;
 extern ECORE_API int ps_r2_sun_cascade_skip_far_lods;
 extern ECORE_API float ps_r2_sun_cascade_z_scale_max;
+extern ECORE_API int ps_r2_sun_cascade_stable; // VK: 0=legacy, 1=all cascades camera-centred, 2=far cascade only
 extern ECORE_API int ps_r__vk_mt_shadow;
 extern ECORE_API Fvector4 ps_ssfx_grass_interactive;
 extern ECORE_API Fvector4 ps_ssfx_int_grass_params_1;
