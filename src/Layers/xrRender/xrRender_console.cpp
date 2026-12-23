@@ -468,6 +468,7 @@ Fvector4 ps_ssfx_rain_3 = { 0.5f, 1.0f, 0.0f, 0.0f }; // Alpha, Refraction ( Spl
 Fvector4 ps_ssfx_rain_drops_setup = { 2500, 15, 0.0f, 0.0f };
 
 Fvector3 ps_ssfx_shadow_cascades = { 20, 40, 160 };
+#ifdef USE_VK
 int ps_r2_sun_cascade_ext = 1;
 float ps_r2_sun_cascade_far_size = 600.f;
 float ps_r2_sun_cascade_min_caster_texels = 4.f;
@@ -479,6 +480,7 @@ int ps_r2_sun_cascade_stable = 1;
 int ps_r2_sun_cascade_cache = 1;
 int ps_r2_sun_cascade_cache_from = -1;
 int ps_r__vk_mt_shadow = 1;
+#endif
 Fvector4 ps_ssfx_grass_shadows = { .0f, .35f, 30.0f, .0f };
 
 Fvector4 ps_ssfx_grass_interactive = { .0f, .0f, 2000.0f, 1.0f };
@@ -585,6 +587,7 @@ public:
 	}
 };
 
+#ifdef USE_VK
 class CCC_sun_cascade_ext : public CCC_Integer
 {
 public:
@@ -592,9 +595,7 @@ public:
 	virtual void Execute(LPCSTR args)
 	{
 		CCC_Integer::Execute(args);
-#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 		RImplementation.init_cacades();
-#endif
 	}
 };
 
@@ -605,11 +606,10 @@ public:
 	virtual void Execute(LPCSTR args)
 	{
 		CCC_Float::Execute(args);
-#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 		RImplementation.init_cacades();
-#endif
 	}
 };
+#endif
 
 //-----------------------------------------------------------------------
 //AVO: detail draw radius
@@ -1489,6 +1489,7 @@ void xrRender_initconsole()
 
 	CMD4(CCC_Vector4, "ssfx_grass_shadows", &ps_ssfx_grass_shadows, Fvector4().set(0, 0, 0, 0), Fvector4().set(3, 1, 100, 100));
 	CMD4(CCC_ssfx_cascades, "ssfx_shadow_cascades", &ps_ssfx_shadow_cascades, Fvector3().set(1.0f, 1.0f, 1.0f), Fvector3().set(300, 300, 600));
+#if defined(USE_VK)
 	CMD4(CCC_sun_cascade_ext, "r2_sun_cascade_ext", &ps_r2_sun_cascade_ext, 0, 1);
 	CMD4(CCC_sun_cascade_far_size, "r2_sun_cascade_far_size", &ps_r2_sun_cascade_far_size, 100.f, 1000.f);
 	CMD4(CCC_Float, "r2_sun_cascade_min_caster_texels", &ps_r2_sun_cascade_min_caster_texels, 0.f, 16.f);
@@ -1497,7 +1498,6 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "r2_sun_cascade_skip_far_lods", &ps_r2_sun_cascade_skip_far_lods, 0, 1);
 	CMD4(CCC_Float, "r2_sun_cascade_z_scale_max", &ps_r2_sun_cascade_z_scale_max, 1.f, 3.f);
 	CMD4(CCC_Integer, "r2_sun_cascade_stable", &ps_r2_sun_cascade_stable, 0, 2);
-#if defined(USE_VK)
 	CMD4(CCC_Integer, "r2_sun_cascade_cache", &ps_r2_sun_cascade_cache, 0, 1);
 	CMD4(CCC_Integer, "r2_sun_cascade_cache_from", &ps_r2_sun_cascade_cache_from, -1, 3);
 	CMD4(CCC_Integer, "r__vk_mt_shadow", &ps_r__vk_mt_shadow, 0, 1);

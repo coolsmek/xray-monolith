@@ -40,6 +40,7 @@ extern ECORE_API Fvector4 ps_ssfx_rain_2;
 extern ECORE_API Fvector4 ps_ssfx_rain_3;
 extern ECORE_API Fvector4 ps_ssfx_grass_shadows;
 extern ECORE_API Fvector3 ps_ssfx_shadow_cascades;
+#ifdef USE_VK
 extern ECORE_API int ps_r2_sun_cascade_ext;
 extern ECORE_API float ps_r2_sun_cascade_far_size;
 extern ECORE_API float ps_r2_sun_cascade_min_caster_texels;
@@ -51,6 +52,7 @@ extern ECORE_API int ps_r2_sun_cascade_stable; // VK: 0=legacy, 1=all cascades c
 extern ECORE_API int ps_r2_sun_cascade_cache; // VK: 0=off, 1=cache static shadow map on stable cascades
 extern ECORE_API int ps_r2_sun_cascade_cache_from; // VK: -1=last cascade only, 0..3=from cascade N upward
 extern ECORE_API int ps_r__vk_mt_shadow;
+#endif
 extern ECORE_API Fvector4 ps_ssfx_grass_interactive;
 extern ECORE_API Fvector4 ps_ssfx_int_grass_params_1;
 extern ECORE_API Fvector4 ps_ssfx_int_grass_params_2;

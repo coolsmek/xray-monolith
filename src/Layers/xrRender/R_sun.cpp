@@ -201,7 +201,11 @@ static u32 vk_build_sun_swept_view_planes(const Fmatrix& view_proj_inv, const Fv
 
 void CRender::init_cacades()
 {
+#ifdef USE_VK
 	const bool use_4th = (ps_r2_sun_cascade_ext != 0);
+#else
+	const bool use_4th = false;
+#endif
 	u32 cascade_count = use_4th ? 4 : 3;
 	m_sun_cascades.resize(cascade_count);
 
@@ -219,12 +223,14 @@ void CRender::init_cacades()
 	m_sun_cascades[2].size = ps_ssfx_shadow_cascades.z; //160
 	m_sun_cascades[2].bias = m_sun_cascades[2].size * fBias;
 
+#ifdef USE_VK
 	if (use_4th)
 	{
 		m_sun_cascades[3].reset_chain = false;
 		m_sun_cascades[3].size = ps_r2_sun_cascade_far_size; //600
 		m_sun_cascades[3].bias = m_sun_cascades[3].size * fBias;
 	}
+#endif
 
 	// 	for( u32 i = 0; i < cascade_count; ++i )
 	// 	{
@@ -396,6 +402,7 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 			// (plus cache_margin when static caching is enabled so camera movement stays inside the cached box)
 			const float stable_radius = cascade.size + cache_margin;
 			float map_size = stable_cascade ? (stable_radius * 2.f) : cascade.size;
+#ifdef USE_VK
 			if (ps_r2_sun_cascade_ext || stable_cascade)
 			{
 				// Ensure the ortho near plane stays behind the cascade when looking toward a low sun
@@ -417,6 +424,7 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 				mdir_View.build_camera_dir(L_pos, L_dir, L_up);
 				light_cuboid.light_ray.P = L_pos;
 			}
+#endif
 
 			float z_far;
 			if (stable_cascade)
@@ -429,6 +437,7 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 			else
 			{
 				float z_past_cam = map_size;
+#ifdef USE_VK
 				if (ps_r2_sun_cascade_ext)
 				{
 					float sin_e = _max(_abs(L_dir.y), 0.35f);
@@ -436,16 +445,20 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 					float elev_factor = _min(ps_r2_sun_cascade_z_scale_max, _max(1.0f, cos_e / sin_e));
 					z_past_cam = map_size * elev_factor;
 				}
+#endif
 
 				z_far = dist + z_past_cam;
+#ifdef USE_VK
 				if (pOutdoorSector && pOutdoorSector->root())
 				{
 					const Fbox& level_box = pOutdoorSector->root()->vis.box;
 					float cam_above_ground = _max(0.f, Device.vCameraPosition.y - level_box.min.y);
 					z_far = _max(z_far, dist + z_past_cam + cam_above_ground * _abs(L_dir.y));
 				}
+#endif
 			}
 
+#ifdef USE_VK
 			if (ps_r2_sun_cascade_ext || stable_cascade)
 			{
 				// Keep physical depth bias (in meters) constant as z_far widens. Stable cascades use the same
@@ -455,6 +468,7 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 				const float actual_z_range = _max(1.f, z_far - 0.1f);
 				effective_bias = base_bias * (nominal_z_range / actual_z_range);
 			}
+#endif
 
 			D3DXMatrixOrthoOffCenterLH((D3DXMATRIX*)&mdir_Project, -map_size * 0.5f, map_size * 0.5f, -map_size * 0.5f,
 																map_size * 0.5f, 0.1, z_far);
@@ -579,6 +593,7 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 			for (u32 p = 0; p < cull_planes.size() && p < max_list_planes; p++)
 				cull_frustum._add(cull_planes[p]);
 
+#ifdef USE_VK
 			if ((ps_r2_sun_cascade_ext || stable_cascade) && u32(cull_frustum.p_count) + 2 <= FRUSTUM_MAXPLANES)
 			{
 				// Cap the ortho prism to the actual [0.1, z_far] light-space depth range
@@ -591,7 +606,6 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 				p_far.build_unit_normal(pt_far, L_dir);
 				cull_frustum._add(p_near);
 				cull_frustum._add(p_far);
-#ifdef USE_VK
 				if (rebuild_static_cache)
 				{
 					// View-independent box frustum (4 sides + near/far caps) so 360-deg camera rotation
@@ -612,8 +626,8 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 					static_cull_frustum._add(p_near);
 					static_cull_frustum._add(p_far);
 				}
-#endif
 			}
+#endif
 
 #ifdef USE_VK
 			cached_build_L_dir = L_dir;
@@ -711,8 +725,8 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 	}
 
 	// Begin SMAP-render
-	const bool far_perf_cascade = ps_r2_sun_cascade_ext && cascade_ind >= u32(ps_r2_sun_cascade_cull_from);
 #if defined(USE_VK)
+	const bool far_perf_cascade = ps_r2_sun_cascade_ext && cascade_ind >= u32(ps_r2_sun_cascade_cull_from);
 	static const bool s_vkRenderPerf = !!strstr(Core.Params, "-vk_render_perf");
 	CTimer vkShTimer;
 	if (s_vkRenderPerf) vkShTimer.Start();
@@ -870,12 +884,14 @@ void CRender::render_sun_cascade(u32 cascade_ind)
     {
         PROF_EVENT("Render Cascade: SMAP traverse");
         phase = PHASE_SMAP;
+#ifdef USE_VK
 		// Drop casters smaller than N shadow-map texels in diameter
 		const float eff_map_size = stable_cascade ? (cascade.size * 2.f) : cascade.size;
 		cascade.GMCascade.i_min_caster_radius = far_perf_cascade
 			? 0.5f * ps_r2_sun_cascade_min_caster_texels * eff_map_size / float(o.smapsize)
 			: 0.f;
 		cascade.GMCascade.i_skip_lod_children = far_perf_cascade && !!ps_r2_sun_cascade_skip_far_lods;
+#endif
         cascade.GMCascade.traverse(pOutdoorSector, cascade.cull_frustum, cascade.cull_COP, cascade.cull_xform);
         cascade.GMCascade.r_dsgraph_capture(false, true);
     }
@@ -932,7 +948,11 @@ void CRender::render_sun_cascade(u32 cascade_ind)
                 }
 
                 fuckingsun->X.D.transluent = FALSE;
+#ifdef USE_VK
                 if (bForward_Shadows && !(far_perf_cascade && ps_r2_sun_cascade_skip_tsh))
+#else
+                if (bForward_Shadows)
+#endif
                 {
                     VK_SH_PERF(g_vkShadowTshMs);
                     fuckingsun->X.D.transluent = TRUE;
