@@ -46,11 +46,7 @@ light::light()
 	s_spot = NULL;
 	s_point = NULL;
 	vis.frame2test = 0; // xffffffff;
-#if RENDER!=R_VK
 	CHK_DX(CreateQuery(&vis.Q, D3DQUERYTYPE_OCCLUSION));
-#else
-	vis.Q = nullptr;
-#endif
 	vis.visible = true;
 	vis.pending = false;
 	m_sectors = {};
@@ -70,7 +66,7 @@ light::~light()
 #if RENDER!=R_VK
 	_RELEASE(vis.Q);
 #else
-	vis.Q = nullptr;
+	DestroyQuery(vis.Q);
 #endif
 #endif // (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4) || (RENDER==R_VK)
 	set_active(false);

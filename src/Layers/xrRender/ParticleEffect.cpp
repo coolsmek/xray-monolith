@@ -17,7 +17,7 @@ static void ApplyTexgen(const Fmatrix& mVP)
 {
 	Fmatrix mTexgen;
 
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	Fmatrix mTexelAdjust =
 	{
 		0.5f, 0.0f, 0.0f, 0.0f,
@@ -651,8 +651,11 @@ bool ParticleRenderStream(FVF::LIT* pv, u32 count, PAPI::Particle * particles, C
 
 void CParticleEffect::Render(float)
 {
-	if (!strstr(Core.Params, "-enable_particles"))
+#if defined(USE_VK)
+	static const bool s_vkNoParticles = strstr(Core.Params, "-vk_no_particles") != nullptr;
+	if (s_vkNoParticles)
 		return;
+#endif
 
 #ifdef _GPA_ENABLED
 		TAL_SCOPED_TASK_NAMED( "CParticleEffect::Render()" );

@@ -141,6 +141,8 @@ public:
     void phase_scene_begin(VkRenderingFlags flags = 0);
     // End G-Buffer pass; transition rt_Position/Normal/Color → SHADER_READ_ONLY.
     void phase_scene_end();
+    // Depth/stencil-only pass for light bounding-volume occlusion queries.
+    void phase_occq();
     // Compute 1x1 dynamic eye-adaptation exposure (rt_LUM_pool) and blurred bloom (rt_Bloom_1).
     void phase_bloom_vk(VkCommandBuffer cmd);
     // Run combine_1, forward rendering, bloom/luminance, combine_2 -> rt_Color, and blit to swapchain.
@@ -169,6 +171,7 @@ public:
     void increment_light_marker();
     void phase_smap_spot_clear();
     void phase_smap_spot(class light* L);
+    void phase_smap_spot_begin_secondary();
     void phase_smap_spot_tsh(class light* /*L*/)                    {}
     void accum_volumetric_lv(class light* /*L*/)                    {}
     void accum_volumetric(class light* /*L*/)                       {}

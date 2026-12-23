@@ -86,6 +86,8 @@ void CRender::create()
     o.Tshadows   = Core.ParamsData.test(ECoreParams::tsh);
     o.forceskinw = Core.ParamsData.test(ECoreParams::skinw);
     o.dx10_sm4_1 = ps_r2_ls_flags.test((u32)R3FLAG_USE_DX10_1);
+    o.distortion_enabled = !Core.ParamsData.test(ECoreParams::nodistort);
+    o.distortion = o.distortion_enabled;
 
     g_vk_vendor_id = 0;
     if (HW.m_vkPhysDevice != VK_NULL_HANDLE)
@@ -332,7 +334,8 @@ static void vk_AggregateAndResetWorkerStats(uint32_t workerCount)
         RCache.stat.r.s_dynamic_4B.dips  += g_vkWorkerContexts[w].stat_r.s_dynamic_4B.dips;
 
         g_vkWorkerContexts[w].s_sets_built = g_vkWorkerContexts[w].s_sets_reused = g_vkWorkerContexts[w].s_sets_persistent_hit = g_vkWorkerContexts[w].s_binds = 0;
-        g_vkWorkerContexts[w].diag_pipeHits = g_vkWorkerContexts[w].diag_pipeMisses = g_vkWorkerContexts[w].diag_pipeCompiles = 0;
+        if (!g_vkMtDiagEnabled)
+            g_vkWorkerContexts[w].diag_pipeHits = g_vkWorkerContexts[w].diag_pipeMisses = g_vkWorkerContexts[w].diag_pipeCompiles = 0;
         g_vkWorkerContexts[w].stat_vs = g_vkWorkerContexts[w].stat_ps = 0;
         g_vkWorkerContexts[w].stat_r.s_static.verts = g_vkWorkerContexts[w].stat_r.s_static.dips = 0;
         g_vkWorkerContexts[w].stat_r.s_flora.verts = g_vkWorkerContexts[w].stat_r.s_flora.dips = 0;
@@ -415,6 +418,67 @@ static void vk_ResolveStaticRange(u32 start, u32 end, u32 count0,
         passBegin = 0; passEnd = 2;
         packetBegin = start; packetEnd = end - count0; // pass0 runs start..count0 implicitly (full tail)
     }
+}
+
+// Splits the sorted pass0+pass1 static queues into `workerCount` contiguous chunks of
+// roughly equal estimated *record cost* (not packet count). Cost mirrors what
+// r_dsgraph_render_static_range does per packet: state/shader rebinds, texture rebinds
+// (set_Textures + apply_lmaterial), and trees (per-instance constants -> extra uniform
+// flushes). Chunks stay contiguous and in order, so secondaries still execute in sort
+// order. outEnds[w] = exclusive end of chunk w in virtual (pass0 ++ pass1) index space;
+// every chunk is guaranteed non-empty (caller ensures total >= workerCount).
+template <typename TQueue>
+static void vk_PartitionStaticWeighted(const TQueue& q0, const TQueue& q1, u32 workerCount, u32* outEnds)
+{
+    constexpr u32 kW_Base = 4;
+    constexpr u32 kW_StateChange = 2;
+    constexpr u32 kW_TexChange = 2;
+    constexpr u32 kW_Tree = 4;
+
+    const u32 count0 = (u32)q0.size();
+    const u32 total = count0 + (u32)q1.size();
+
+    // Main-thread only; reused across frames to avoid per-frame allocation.
+    static xr_vector<u64> prefix;
+    prefix.resize(total);
+
+    u64 acc = 0;
+    auto accumulate = [&](const TQueue& q, u32 base)
+    {
+        const typename TQueue::value_type* prev = nullptr; // renderer resets bound state per pass
+        for (u32 i = 0, n = (u32)q.size(); i < n; ++i)
+        {
+            const auto& p = q[i];
+            u32 w = kW_Base;
+            if (!prev || p.pState != prev->pState || p.pVS != prev->pVS || p.pPS != prev->pPS ||
+                p.pGS != prev->pGS || p.pHS != prev->pHS || p.pDS != prev->pDS || p.pCS != prev->pCS)
+                w += kW_StateChange;
+            if (!prev || p.pTextures != prev->pTextures)
+                w += kW_TexChange;
+            const u32 type = p.item.pVisual->Type;
+            if (type == MT_TREE_ST || type == MT_TREE_PM)
+                w += kW_Tree;
+            acc += w;
+            prefix[base + i] = acc;
+            prev = &p;
+        }
+    };
+    accumulate(q0, 0);
+    accumulate(q1, count0);
+
+    u32 idx = 0;
+    for (u32 w = 0; w + 1 < workerCount; ++w)
+    {
+        const u64 target = (acc * (w + 1)) / workerCount;
+        const u32 minEnd = idx + 1;                         // non-empty chunk
+        const u32 maxEnd = total - (workerCount - 1 - w);   // leave >=1 packet per remaining worker
+        u32 end = minEnd;
+        while (end < maxEnd && prefix[end - 1] < target)
+            ++end;
+        outEnds[w] = end;
+        idx = end;
+    }
+    outEnds[workerCount - 1] = total;
 }
 
 struct GBufferStaticWorkerParams
@@ -677,8 +741,12 @@ static void GBufferDynamicWorker(LPVOID lpvParams)
 // secondary, executed in chunk order inside the primary's smap rendering scope.
 
 // Accumulated per frame by R_sun.cpp (only when -vk_render_perf), printed + reset in Render().
-float g_vkShadowTravMs = 0.f;
-float g_vkShadowRecMs  = 0.f;
+float g_vkShadowTravMs  = 0.f;
+float g_vkShadowRecMs   = 0.f;
+float g_vkShadowMtMs    = 0.f;
+float g_vkShadowGrassMs = 0.f;
+float g_vkShadowTshMs   = 0.f;
+float g_vkShadowCacheMs = 0.f;
 
 static void vk_SetupShadowSecondaryInheritance(
     CRenderTarget* Target,
@@ -952,6 +1020,262 @@ void vk_RenderShadowCascadeMT(CDSGraphManager& g, u32 cascade, u32 workerCount)
     vk_PrintMtDiagAndReset("Shadow", workerCount, sortTicks, joinTicks, executeTicks);
 }
 
+// ── MT Secondary-Light (Spot / Omnipart) Shadow-Map Atlas Recording ──────────
+float g_vkLightsCapMs  = 0.f;
+float g_vkLightsSmapMs = 0.f;
+float g_vkLightsAccMs  = 0.f;
+u32   g_vkSpotShadowBatchIdx = 0;
+
+struct SpotShadowWorkerParams
+{
+    uint32_t             workerId;
+    uint32_t             frameSlot;
+    uint32_t             batchIdx;
+    CRenderTarget*       target;
+    xr_vector<light*>    lights;
+};
+
+static void vk_SpotShadowWorker(LPVOID lpvParams)
+{
+    SpotShadowWorkerParams* p = (SpotShadowWorkerParams*)lpvParams;
+    const uint32_t w = p->workerId;
+    VkCommandBuffer sec = HW.m_vkSpotShadowWorkerSecondary[p->frameSlot][p->batchIdx][w];
+    CRenderTarget* Target = p->target;
+    VkRecordContext* ctx = &g_vkWorkerContexts[w];
+    ctx->workerId = w + 1;
+    g_vkWorkerId = w + 1;
+
+    VkRecordContext* prevCtx = RCache.m_ctx;
+    RCache.m_ctx = ctx;
+
+    LARGE_INTEGER wStart; if (g_vkMtDiagEnabled) QueryPerformanceCounter(&wStart);
+
+    // Seed from primary (smap RT/ZB + shadow pass state set by phase_smap_spot_begin_secondary)
+    for (int i = 0; i < 4; ++i)
+        ctx->pRT[i] = g_vkPrimaryContext.pRT[i];
+    ctx->pZB              = g_vkPrimaryContext.pZB;
+    ctx->blend_enable     = g_vkPrimaryContext.blend_enable;
+    ctx->blend_src        = g_vkPrimaryContext.blend_src;
+    ctx->blend_dst        = g_vkPrimaryContext.blend_dst;
+    ctx->blend_op         = g_vkPrimaryContext.blend_op;
+    ctx->blend_src_alpha  = g_vkPrimaryContext.blend_src_alpha;
+    ctx->blend_dst_alpha  = g_vkPrimaryContext.blend_dst_alpha;
+    ctx->blend_op_alpha   = g_vkPrimaryContext.blend_op_alpha;
+    ctx->colorwrite_mask  = g_vkPrimaryContext.colorwrite_mask;
+    ctx->alpha_ref        = g_vkPrimaryContext.alpha_ref;
+    ctx->z_enable         = g_vkPrimaryContext.z_enable;
+    ctx->z_write_enable   = g_vkPrimaryContext.z_write_enable;
+    ctx->z_func           = g_vkPrimaryContext.z_func;
+    ctx->cull_mode        = g_vkPrimaryContext.cull_mode;
+    ctx->stencil_enable   = g_vkPrimaryContext.stencil_enable;
+    ctx->stencil_func     = g_vkPrimaryContext.stencil_func;
+    ctx->stencil_ref      = g_vkPrimaryContext.stencil_ref;
+    ctx->stencil_mask     = g_vkPrimaryContext.stencil_mask;
+    ctx->stencil_writemask= g_vkPrimaryContext.stencil_writemask;
+    ctx->stencil_fail     = g_vkPrimaryContext.stencil_fail;
+    ctx->stencil_pass     = g_vkPrimaryContext.stencil_pass;
+    ctx->stencil_zfail    = g_vkPrimaryContext.stencil_zfail;
+
+    ctx->ctable = nullptr;
+    ctx->xforms.unmap();
+    ctx->hemi.unmap();
+    ctx->tree.unmap();
+    for (int i = 0; i < CBackend::MaxCBuffers; ++i)
+    {
+        ctx->m_aVertexConstants[i]   = 0;
+        ctx->m_aPixelConstants[i]    = 0;
+        ctx->m_aGeometryConstants[i] = 0;
+    }
+    // Each light sets its own V/P explicitly below — do not overwrite from primary.
+    ctx->needsViewProjSeed = false;
+
+    ctx->vs = nullptr;
+    ctx->ps = nullptr;
+    ctx->gs = nullptr;
+    ctx->cs = nullptr;
+    ctx->decl = nullptr;
+    ctx->state = nullptr;
+    ctx->T = nullptr;
+    ctx->vb = nullptr;
+    ctx->ib = nullptr;
+    ctx->vb_stride = 0;
+    ctx->m_pipelineDirty = true;
+    ctx->m_texturesDirty = true;
+
+    VkCommandBufferInheritanceRenderingInfo inheritanceInfo{};
+    VkFormat colorFormat = VK_FORMAT_UNDEFINED;
+    VkCommandBufferInheritanceInfo inheritance{};
+    VkCommandBufferBeginInfo beginInfo{};
+    vk_SetupShadowSecondaryInheritance(Target, inheritanceInfo, colorFormat, inheritance, beginInfo);
+
+    vkBeginCommandBuffer(sec, &beginInfo);
+    g_vkCmdSetFrontFace(sec, VK_FRONT_FACE_CLOCKWISE);
+    PipelineCache.ResetDynamicStateCache(ctx);
+
+    g_vkRecordingSecondaryGBuffer = true;
+    RCache.SetActiveCommandBuffer(sec);
+
+    for (light* L : p->lights)
+    {
+        const int32_t  sx  = (int32_t)L->X.S.posX + 1;
+        const int32_t  sy  = (int32_t)L->X.S.posY + 1;
+        const uint32_t dim = (L->X.S.size > 2) ? (L->X.S.size - 2) : 1;
+
+        VkViewport vp{};
+        vp.x        = (float)sx;
+        vp.y        = (float)(sy + (int32_t)dim);
+        vp.width    = (float)dim;
+        vp.height   = -(float)dim;
+        vp.minDepth = 0.0f;
+        vp.maxDepth = 1.0f;
+        vkCmdSetViewport(sec, 0, 1, &vp);
+
+        VkRect2D sc{};
+        sc.offset = { sx, sy };
+        sc.extent = { dim, dim };
+        vkCmdSetScissor(sec, 0, 1, &sc);
+
+        RCache.set_xform_world(Fidentity);
+        RCache.set_xform_view(L->X.S.view);
+        RCache.set_xform_project(L->X.S.project);
+
+        for (u32 iPass = 0; iPass < SHADER_PASSES_MAX; ++iPass)
+        {
+            auto& sq = L->GMLight.RGraph.mapStaticPasses[0][iPass];
+            if (sq.size() > 1 && !std::is_sorted(sq.begin(), sq.end()))
+                std::sort(sq.begin(), sq.end());
+            auto& dq = L->GMLight.RGraph.mapDynamicPasses[0][iPass];
+            if (dq.size() > 1)
+                std::sort(dq.begin(), dq.end());
+        }
+
+        L->GMLight.r_dsgraph_render_static_range(0, 0, SHADER_PASSES_MAX, 0, UINT32_MAX);
+        L->GMLight.r_dsgraph_render_dynamic_range(0, 0, SHADER_PASSES_MAX, 0, UINT32_MAX);
+    }
+
+    g_vkRecordingSecondaryGBuffer = false;
+    RCache.m_ctx = prevCtx;
+    g_vkWorkerId = 0;
+
+    vkEndCommandBuffer(sec);
+    if (g_vkMtDiagEnabled)
+    {
+        LARGE_INTEGER wEnd; QueryPerformanceCounter(&wEnd);
+        ctx->diag_recordTicks = (u64)(wEnd.QuadPart - wStart.QuadPart);
+    }
+}
+
+u32 vk_SpotShadowMTWorkerCount(const xr_vector<light*>& batchLights, u32 batchIdx)
+{
+    if (!ps_r__vk_mt_shadow || batchIdx >= CHW::VK_SPOT_SMAP_MAX_BATCHES)
+        return 0;
+    if (HW.m_vkSpotShadowWorkerSecondary.empty())
+        return 0;
+    static const bool s_mtOff = !!strstr(Core.Params, "-vk_mt_record_off");
+    if (s_mtOff || strstr(Core.Params, "-skip_cs_geo"))
+        return 0;
+    if (batchLights.size() < 2)
+        return 0;
+
+    u32 totalPackets = 0;
+    for (light* L : batchLights)
+    {
+        for (u32 iPass = 0; iPass < SHADER_PASSES_MAX; ++iPass)
+        {
+            totalPackets += (u32)L->GMLight.RGraph.mapStaticPasses[0][iPass].size();
+            totalPackets += (u32)L->GMLight.RGraph.mapDynamicPasses[0][iPass].size();
+        }
+    }
+    constexpr u32 kMinPacketsPerWorker = 16;
+    const u32 maxWorkers = _min((u32)ttapi_GetWorkersCount(), (u32)CHW::VK_GBUFFER_WORKERS);
+    const u32 byLights   = (u32)batchLights.size();
+    const u32 byPackets  = _max(1u, totalPackets / kMinPacketsPerWorker);
+    const u32 workerCount = _min(maxWorkers, _min(byLights, byPackets));
+    if (maxWorkers < 2 || workerCount < 2 || totalPackets < kMinPacketsPerWorker * 2)
+        return 0;
+    return workerCount;
+}
+
+void vk_RenderSpotShadowBatchMT(const xr_vector<light*>& batchLights, u32 batchIdx, u32 workerCount)
+{
+    CRenderTarget* Target = RImplementation.Target;
+    VkCommandBuffer cmd = RCache.GetActiveCommandBuffer();
+    const uint32_t frameSlot = HW.m_vkCurrentFrame % CHW::MAX_FRAMES_IN_FLIGHT;
+
+    // Sort lights by packet weight descending (greedy LPT load balancing)
+    struct WeightedLight { light* L; u32 weight; };
+    xr_vector<WeightedLight> weighted;
+    weighted.reserve(batchLights.size());
+    for (light* L : batchLights)
+    {
+        u32 wgt = 0;
+        for (u32 iPass = 0; iPass < SHADER_PASSES_MAX; ++iPass)
+        {
+            wgt += (u32)L->GMLight.RGraph.mapStaticPasses[0][iPass].size();
+            wgt += (u32)L->GMLight.RGraph.mapDynamicPasses[0][iPass].size();
+        }
+        if (wgt > 0)
+            weighted.push_back({ L, wgt });
+    }
+    if (weighted.empty())
+        return;
+
+    std::sort(weighted.begin(), weighted.end(),
+        [](const WeightedLight& a, const WeightedLight& b) { return a.weight > b.weight; });
+
+    const u32 usedWorkers = _min(workerCount, (u32)weighted.size());
+    SpotShadowWorkerParams params[CHW::VK_GBUFFER_WORKERS];
+    u32 workerLoad[CHW::VK_GBUFFER_WORKERS] = {};
+    for (u32 w = 0; w < usedWorkers; ++w)
+    {
+        params[w].workerId  = w;
+        params[w].frameSlot = frameSlot;
+        params[w].batchIdx  = batchIdx;
+        params[w].target    = Target;
+        params[w].lights.clear();
+    }
+    for (const auto& wl : weighted)
+    {
+        u32 bestW = 0;
+        for (u32 w = 1; w < usedWorkers; ++w)
+            if (workerLoad[w] < workerLoad[bestW]) bestW = w;
+        params[bestW].lights.push_back(wl.L);
+        workerLoad[bestW] += wl.weight;
+    }
+
+    u64 joinTicks = 0, executeTicks = 0;
+    LARGE_INTEGER t0, t1;
+
+    if (g_vkMtDiagEnabled) QueryPerformanceCounter(&t0);
+    for (u32 w = 0; w < usedWorkers; ++w)
+        ttapi_AddWorker(vk_SpotShadowWorker, &params[w]);
+    ttapi_RunAllWorkers();
+    if (g_vkMtDiagEnabled) { QueryPerformanceCounter(&t1); joinTicks = (u64)(t1.QuadPart - t0.QuadPart); }
+
+    RCache.m_ctx = &g_vkPrimaryContext;
+    RCache.SetActiveCommandBuffer(cmd);
+
+    vk_AggregateAndResetWorkerStats(usedWorkers);
+
+    if (g_vkMtDiagEnabled) QueryPerformanceCounter(&t0);
+    VkCommandBuffer secs[CHW::VK_GBUFFER_WORKERS];
+    for (u32 w = 0; w < usedWorkers; ++w)
+        secs[w] = HW.m_vkSpotShadowWorkerSecondary[frameSlot][batchIdx][w];
+    vkCmdExecuteCommands(cmd, usedWorkers, secs);
+    RCache.m_ctx->m_cmdBoundVB       = VK_NULL_HANDLE;
+    RCache.m_ctx->m_cmdBoundVBStride = 0;
+    if (g_vkMtDiagEnabled) { QueryPerformanceCounter(&t1); executeTicks = (u64)(t1.QuadPart - t0.QuadPart); }
+
+    // Clear priority-0 dynamic queues only (static queues stay cached for m_moving_frames >= 32)
+    for (light* L : batchLights)
+    {
+        for (u32 iPass = 0; iPass < SHADER_PASSES_MAX; ++iPass)
+            L->GMLight.RGraph.mapDynamicPasses[0][iPass].clear();
+    }
+
+    vk_PrintMtDiagAndReset("SpotShadow", usedWorkers, 0, joinTicks, executeTicks);
+}
+
 // ── Render — master per-frame driver ─────────────────────────────────────────
 void CRender::Render()
 {
@@ -997,8 +1321,10 @@ void CRender::Render()
 
     const bool rperf = !!strstr(Core.Params, "-vk_render_perf");
     CTimer tPass;
-    float msVis = 0, msGBuf = 0, msShadow = 0, msCombine = 0;
-    float msStatic = 0, msDyn = 0, msHud = 0, msLods = 0;
+    float msVis = 0, msGBuf = 0, msShadow = 0, msLights = 0, msCombine = 0;
+    float msStatic = 0, msDyn = 0, msOccq = 0, msHud = 0, msLods = 0;
+    u32 lShadIn = 0, lShadVis = 0, lShadSkip = 0, lShadRen = 0;
+    u32 lPtIn = 0, lPtRen = 0, lSpIn = 0, lSpRen = 0;
 
     // ── 1. Visibility capture ────────────────────────────────────────────
     if (rperf) tPass.Start();
@@ -1082,22 +1408,29 @@ void CRender::Render()
                 if (g_vkMtDiagEnabled) { QueryPerformanceCounter(&t1); sortTicks = (u64)(t1.QuadPart - t0.QuadPart); }
 
                 // 2. Partition into `workerCount` contiguous chunks over the virtual
-                //    concatenation of pass0+pass1 — remainder distributed to the first
-                //    chunks so no worker differs from another by more than 1 packet.
+                //    concatenation of pass0+pass1, balanced by estimated record cost
+                //    (state/texture rebinds, trees) rather than raw packet count.
                 GBufferStaticWorkerParams params[CHW::VK_GBUFFER_WORKERS];
-                const u32 baseChunk = totalPackets / workerCount;
-                const u32 remainder = totalPackets % workerCount;
+                u32 chunkEnds[CHW::VK_GBUFFER_WORKERS];
+                vk_PartitionStaticWeighted(GMBase.RGraph.mapStaticPasses[0][0], GMBase.RGraph.mapStaticPasses[0][1],
+                                           workerCount, chunkEnds);
                 u32 cursor = 0;
                 for (u32 w = 0; w < workerCount; ++w)
                 {
-                    const u32 chunkSize = baseChunk + (w < remainder ? 1 : 0);
                     const u32 start = cursor;
-                    const u32 end = cursor + chunkSize;
+                    const u32 end = chunkEnds[w];
                     cursor = end;
 
                     u32 passBegin, passEnd, packetBegin, packetEnd;
                     vk_ResolveStaticRange(start, end, count0, passBegin, passEnd, packetBegin, packetEnd);
                     params[w] = { w, frameSlot, 0, passBegin, passEnd, packetBegin, packetEnd, Target, &GMBase };
+                }
+                if (g_vkMtDiagEnabled)
+                {
+                    string256 buf; buf[0] = 0;
+                    for (u32 w = 0, prev = 0; w < workerCount; prev = chunkEnds[w], ++w)
+                        xr_sprintf(buf + xr_strlen(buf), sizeof(buf) - xr_strlen(buf), "%s%u", w ? "," : "", chunkEnds[w] - prev);
+                    Msg("VK MT DIAG [Static] f%u: weighted pkts/worker=[%s] total=%u", Device.dwFrame, buf, totalPackets);
                 }
 
                 // 3. Dispatch to ttapi workers and join
@@ -1279,10 +1612,16 @@ void CRender::Render()
         if (rperf) msDyn = tg.GetElapsed_sec()*1000.f;
         // Target->disable_aniso();
 
-        // Capture visible point/spot lights before PART 1 (mirrors DX11 order)
-        LP_normal.clear();
-        LP_pending.clear();
-        GMBase.r_dsgraph_capture_lights();
+        // Occlusion testing of volume-limited light sources (mirrors DX11 order)
+        if (rperf) tg.Start();
+        {
+            vk_ScopedPass passOccq(cmd, "Light Occlusion Queries", vk_colors::Visibility);
+            Target->phase_occq();
+            LP_normal.clear();
+            LP_pending.clear();
+            GMBase.r_dsgraph_capture_lights();
+        }
+        if (rperf) msOccq = tg.GetElapsed_sec()*1000.f;
 
         // PART 1
         Target->phase_scene_begin();
@@ -1331,13 +1670,41 @@ void CRender::Render()
     if (rperf) msShadow = tPass.GetElapsed_sec()*1000.f;
 
     // ── Phase C: Deferred Point & Spot Lights (+ Spot/Omnipart Shadows) ──
+    if (rperf)
+    {
+        tPass.Start();
+        lShadIn   = stats.ls_shadowed_in;
+        lShadVis  = stats.ls_shadowed_after_vis;
+        lShadSkip = stats.ls_shadowed_invisible_skipped;
+        lShadRen  = stats.ls_shadowed_rendered;
+        lPtIn     = stats.ls_unshadowed_point_in;
+        lPtRen    = stats.ls_unshadowed_point_rendered;
+        lSpIn     = stats.ls_unshadowed_spot_in;
+        lSpRen    = stats.ls_unshadowed_spot_rendered;
+    }
     {
         vk_ScopedPass passLights(cmd, "[Pass] Point & Spot Lights", vk_colors::Lighting);
+        const uint32_t frameSlot = HW.m_vkCurrentFrame % CHW::MAX_FRAMES_IN_FLIGHT;
+        HW.vk_ResetSpotShadowWorkerPools(frameSlot);
+        g_vkSpotShadowBatchIdx = 0;
+        g_vkLightsCapMs = g_vkLightsSmapMs = g_vkLightsAccMs = 0.f;
         Target->phase_accumulator();
         render_lights(LP_normal);
         render_lights(LP_pending);
         Target->accum_direct_finalize();      // close accumulator pass -> SHADER_READ_ONLY
         phase = PHASE_NORMAL;
+    }
+    if (rperf)
+    {
+        msLights  = tPass.GetElapsed_sec()*1000.f;
+        lShadIn   = stats.ls_shadowed_in                - lShadIn;
+        lShadVis  = stats.ls_shadowed_after_vis         - lShadVis;
+        lShadSkip = stats.ls_shadowed_invisible_skipped - lShadSkip;
+        lShadRen  = stats.ls_shadowed_rendered          - lShadRen;
+        lPtIn     = stats.ls_unshadowed_point_in        - lPtIn;
+        lPtRen    = stats.ls_unshadowed_point_rendered  - lPtRen;
+        lSpIn     = stats.ls_unshadowed_spot_in         - lSpIn;
+        lSpRen    = stats.ls_unshadowed_spot_rendered   - lSpRen;
     }
 
     // ── 4. Combine — blit rt_Color to the acquired swapchain image ────────
@@ -1360,13 +1727,15 @@ void CRender::Render()
         size_t maxWorkerUsed = 0, workerCap = DescriptorManager.GetSliceCapacity(1);
         for (u32 s = 1; s <= CHW::VK_GBUFFER_WORKERS; ++s)
             maxWorkerUsed = _max(maxWorkerUsed, DescriptorManager.GetSliceUsed(s));
-        Msg("  VK-RENDER f%u vis=%.2f gbuf=%.2f [stat=%.2f dyn=%.2f hud=%.2f lods=%.2f] shadow=%.2f [shtrav=%.2f shrec=%.2f] combine=%.2f | draws=%u verts=%u polys=%u | ubo[prim=%uK/%uK wmax=%uK/%uK]",
-            Device.dwFrame, msVis, msGBuf, msStatic, msDyn, msHud, msLods, msShadow, g_vkShadowTravMs, g_vkShadowRecMs, msCombine,
+        Msg("  VK-RENDER f%u vis=%.2f gbuf=%.2f [stat=%.2f dyn=%.2f occq=%.2f hud=%.2f lods=%.2f] shadow=%.2f [shtrav=%.2f shrec=%.2f (mt=%.2f grass=%.2f tsh=%.2f cache=%.2f)] lights=%.2f [cap=%.2f smap=%.2f acc=%.2f | shad=%u->%u(skip=%u,ren=%u) pt=%u/%u sp=%u/%u] combine=%.2f | draws=%u verts=%u polys=%u | ubo[prim=%uK/%uK wmax=%uK/%uK]",
+            Device.dwFrame, msVis, msGBuf, msStatic, msDyn, msOccq, msHud, msLods, msShadow,
+            g_vkShadowTravMs, g_vkShadowRecMs, g_vkShadowMtMs, g_vkShadowGrassMs, g_vkShadowTshMs, g_vkShadowCacheMs,
+            msLights, g_vkLightsCapMs, g_vkLightsSmapMs, g_vkLightsAccMs, lShadIn, lShadVis, lShadSkip, lShadRen, lPtRen, lPtIn, lSpRen, lSpIn, msCombine,
             RCache.stat.calls, RCache.stat.verts, RCache.stat.polys,
             (u32)(DescriptorManager.GetSliceUsed(0) / 1024), (u32)(DescriptorManager.GetSliceCapacity(0) / 1024),
             (u32)(maxWorkerUsed / 1024), (u32)(workerCap / 1024));
     }
-    g_vkShadowTravMs = g_vkShadowRecMs = 0.f;
+    g_vkShadowTravMs = g_vkShadowRecMs = g_vkShadowMtMs = g_vkShadowGrassMs = g_vkShadowTshMs = g_vkShadowCacheMs = 0.f;
 
     static bool s_pipeStats = !!strstr(Core.Params, "-vk_pipe_stats");
     if (s_pipeStats) {
@@ -1496,7 +1865,7 @@ HRESULT CRender::shader_compile(
         // ── DX11 (r4.cpp) parity defines ─────────────────────────────────────
         // Deferred until VK implements the feature: SSAO_QUALITY/USE_SSAO_BLUR/HDAO/
         // USE_HBAO/SSAO_OPT_DATA, USE_MINMAX_SM, SUN_SHAFTS_QUALITY, USE_SOFT_WATER,
-        // USE_SOFT_PARTICLES, USE_DOF, USE_MBLUR, USE_REFLECTIONS, USE_MSAA/MSAA_*.
+        // USE_DOF, USE_MBLUR, USE_REFLECTIONS, USE_MSAA/MSAA_*.
         auto add_define = [&](LPCSTR n, LPCSTR v)
         {
             R_ASSERT(def_it < 127);
@@ -1538,6 +1907,7 @@ HRESULT CRender::shader_compile(
 
         if (o.dx10_sm4_1) add_define("SM_4_1", "1");
         add_define("SM_5", "1");
+        if (ps_r2_ls_flags.test(R2FLAG_SOFT_PARTICLES)) add_define("USE_SOFT_PARTICLES", "1");
 
         static char c_rain_quality[8], c_inter_grass[8], c_ssr_quality[8], c_ssfx_water[8],
             c_ssfx_water_parallax[8], c_ssfx_il[8], c_ssfx_ao[8], c_ssfx_pom_refine[8],

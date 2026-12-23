@@ -81,21 +81,52 @@ IC HRESULT EndQuery(ID3DQuery* pQuery)
 
 IC HRESULT CreateQuery(ID3DQuery** ppQuery, D3DQUERYTYPE Type)
 {
+	if (!ppQuery) return E_INVALIDARG;
+	*ppQuery = nullptr;
+	if (Type == D3DQUERYTYPE_OCCLUSION)
+	{
+		uint32_t slot = HW.vk_AllocOccqSlot();
+		if (slot != CHW::VK_OCCQ_INVALID)
+			*ppQuery = reinterpret_cast<ID3DQuery*>(static_cast<uintptr_t>(slot + 1));
+	}
 	return S_OK;
+}
+
+IC void DestroyQuery(ID3DQuery*& pQuery)
+{
+	if (!pQuery) return;
+	uint32_t slot = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(pQuery) - 1);
+	HW.vk_FreeOccqSlot(slot);
+	pQuery = nullptr;
 }
 
 IC HRESULT GetData(ID3DQuery* pQuery, void* pData, UINT DataSize, UINT Flags = 0)
 {
-	return S_OK;
+	if (!pQuery)
+	{
+		if (pData && DataSize >= sizeof(u64))
+			*reinterpret_cast<u64*>(pData) = 0xFFFFFFFFull;
+		else if (pData && DataSize >= sizeof(u32))
+			*reinterpret_cast<u32*>(pData) = 0xFFFFFFFFu;
+		return S_OK;
+	}
+	uint32_t slot = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(pQuery) - 1);
+	return HW.vk_GetOccqData(slot, pData, DataSize, Flags);
 }
 
 IC HRESULT BeginQuery(ID3DQuery* pQuery)
 {
+	if (!pQuery) return S_OK;
+	uint32_t slot = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(pQuery) - 1);
+	HW.vk_BeginOccq(slot);
 	return S_OK;
 }
 
 IC HRESULT EndQuery(ID3DQuery* pQuery)
 {
+	if (!pQuery) return S_OK;
+	uint32_t slot = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(pQuery) - 1);
+	HW.vk_EndOccq(slot);
 	return S_OK;
 }
 

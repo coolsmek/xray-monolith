@@ -63,7 +63,7 @@ void dxRenderDeviceRender::Reset(HWND hWnd, u32& dwWidth, u32& dwHeight, float& 
 	Resources->reset_begin();
 	Memory.mem_compact();
 
-#if !defined(USE_DX10) && !defined(USE_DX11)
+#if !defined(USE_DX10) && !defined(USE_DX11) && !defined(USE_VK)
 	const bool noTexturesInRAM = RImplementation.o.no_ram_textures;
 	if (noTexturesInRAM)
 		ResourcesDeferredUnload();

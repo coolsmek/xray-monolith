@@ -7,7 +7,11 @@ extern ECORE_API BOOL occq_debug;
 
 R_occlusion::R_occlusion(void)
 {
+#ifdef USE_VK
+	enabled = FALSE;
+#else
 	enabled = TRUE;
+#endif
 }
 
 R_occlusion::~R_occlusion(void)
@@ -17,6 +21,12 @@ R_occlusion::~R_occlusion(void)
 
 void R_occlusion::occq_create(u32 limit)
 {
+#ifdef USE_VK
+	// Reserve HW.m_vkOccqPool exclusively for point/spot light visibility queries
+	// (light::vis_prepare / vis_update) until general HWOCC object occlusion is ported.
+	enabled = FALSE;
+	return;
+#endif
 	enabled = !Core.ParamsData.test(ECoreParams::no_occq);
 	pool.reserve(limit);
 	used.reserve(limit);

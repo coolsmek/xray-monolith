@@ -13,6 +13,17 @@ u32  vk_ShadowMTWorkerCount(CDSGraphManager& g, u32 cascade);
 void vk_RenderShadowCascadeMT(CDSGraphManager& g, u32 cascade, u32 workerCount);
 extern float g_vkShadowTravMs;
 extern float g_vkShadowRecMs;
+extern float g_vkShadowMtMs;
+extern float g_vkShadowGrassMs;
+extern float g_vkShadowTshMs;
+extern float g_vkShadowCacheMs;
+struct vk_ShPerfScope
+{
+	float& acc; bool on; CTimer t;
+	vk_ShPerfScope(float& a, bool o) : acc(a), on(o) { if (on) t.Start(); }
+	~vk_ShPerfScope() { if (on) acc += t.GetElapsed_sec() * 1000.f; }
+};
+#define VK_SH_PERF(acc) vk_ShPerfScope vkShPerfScope(acc, s_vkRenderPerf)
 typedef Fmatrix D3DXMATRIX;
 inline Fmatrix* D3DXMatrixInverse(Fmatrix* out, float* pDeterminant, const Fmatrix* in) {
     if (!out || !in) return out;
@@ -51,6 +62,8 @@ inline Fmatrix* D3DXMatrixOrthoOffCenterLH(Fmatrix* out,
     float l, float r, float b, float t, float zn, float zf) {
     if (out) out->build_projection_ortho(r - l, t - b, zn, zf); return out;
 }
+#else
+#define VK_SH_PERF(acc)
 #endif // USE_VK
 
 constexpr float tweak_COP_initial_offs = 1200.f;
@@ -738,6 +751,7 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 				{
 					if (vkMtWorkers && Target->m_bRenderingPassActive)
 					{
+						VK_SH_PERF(g_vkShadowMtMs);
 						vk_RenderShadowCascadeMT(cascade.GMCascade, cascade_ind, vkMtWorkers);
 						Target->phase_smap_direct_end_secondary();
 						RCache.set_xform_world(Fidentity);
@@ -750,13 +764,17 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 
 				if (bStaticForward && !(far_perf_cascade && ps_r2_sun_cascade_skip_tsh))
 				{
+					VK_SH_PERF(g_vkShadowTshMs);
 					Target->phase_smap_direct_tsh(fuckingsun, SE_SUN_FAR);
 					cascade.GMCascade.r_dsgraph_render_graph(1);
 					cascade.GMCascade.r_dsgraph_render_sorted();
 				}
 				cascade.GMCascade.RGraph.clear_static<false>();
 
-				Target->phase_smap_copy_to_cache(cascade_ind);
+				{
+					VK_SH_PERF(g_vkShadowCacheMs);
+					Target->phase_smap_copy_to_cache(cascade_ind);
+				}
 				auto& sc = Target->m_sunStaticCache[cascade_ind];
 				sc.valid          = true;
 				sc.xform          = cull_xform;
@@ -773,7 +791,10 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 		}
 		else
 		{
-			Target->phase_smap_load_from_cache(cascade_ind);
+			{
+				VK_SH_PERF(g_vkShadowCacheMs);
+				Target->phase_smap_load_from_cache(cascade_ind);
+			}
 			if (s_vkRenderPerf) { g_vkShadowRecMs += vkShTimer.GetElapsed_sec() * 1000.f; vkShTimer.Start(); }
 		}
 
@@ -807,6 +828,7 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 				{
 					if (vkMtWorkers && Target->m_bRenderingPassActive)
 					{
+						VK_SH_PERF(g_vkShadowMtMs);
 						vk_RenderShadowCascadeMT(cascade.GMCascade, cascade_ind, vkMtWorkers);
 						Target->phase_smap_direct_end_secondary();
 						RCache.set_xform_world(Fidentity);
@@ -819,6 +841,7 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 
 				if (bGrass)
 				{
+					VK_SH_PERF(g_vkShadowGrassMs);
 					Details->fade_distance = dm_fade * dm_fade * ps_ssfx_grass_shadows.y;
 					Details->Render();
 				}
@@ -826,6 +849,7 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 				fuckingsun->X.D.transluent = FALSE;
 				if (bDynForward && !(far_perf_cascade && ps_r2_sun_cascade_skip_tsh))
 				{
+					VK_SH_PERF(g_vkShadowTshMs);
 					fuckingsun->X.D.transluent = TRUE;
 					Target->phase_smap_direct_tsh(fuckingsun, SE_SUN_FAR);
 					cascade.GMCascade.r_dsgraph_render_graph(1);
@@ -882,6 +906,7 @@ void CRender::render_sun_cascade(u32 cascade_ind)
                 RCache.set_xform_project(fuckingsun->X.D.combine);
                 if (vkMtWorkers && Target->m_bRenderingPassActive)
                 {
+                    VK_SH_PERF(g_vkShadowMtMs);
                     vk_RenderShadowCascadeMT(cascade.GMCascade, cascade_ind, vkMtWorkers);
                     // Grass/tsh below reopen the smap lazily (LOAD) on the primary.
                     Target->phase_smap_direct_end_secondary();
@@ -901,6 +926,7 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 
                 if (psDeviceFlags2.test(rsGrassShadow) && cascade_ind <= ps_ssfx_grass_shadows.x)
                 {
+                    VK_SH_PERF(g_vkShadowGrassMs);
                     Details->fade_distance = dm_fade * dm_fade * ps_ssfx_grass_shadows.y;
                     Details->Render();
                 }
@@ -908,6 +934,7 @@ void CRender::render_sun_cascade(u32 cascade_ind)
                 fuckingsun->X.D.transluent = FALSE;
                 if (bForward_Shadows && !(far_perf_cascade && ps_r2_sun_cascade_skip_tsh))
                 {
+                    VK_SH_PERF(g_vkShadowTshMs);
                     fuckingsun->X.D.transluent = TRUE;
                     Target->phase_smap_direct_tsh(fuckingsun, SE_SUN_FAR);
                     cascade.GMCascade.r_dsgraph_render_graph(1);			// normal level, secondary priority 

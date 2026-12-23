@@ -201,7 +201,7 @@ CRenderTarget::CRenderTarget()
     b_accum_point = xr_new<CBlender_accum_point>();
     b_accum_spot  = xr_new<CBlender_accum_spot>();
     s_accum_point.create(b_accum_point, "r2\\accum_point_s");
-    s_accum_spot.create(b_accum_spot, "r2\\accum_spot_s");
+    s_accum_spot.create(b_accum_spot, "r2\\accum_spot_s", "lights\\lights_spot01");
     accum_point_geom_create();
     g_accum_point.create(D3DFVF_XYZ, g_accum_point_vb, g_accum_point_ib);
     accum_spot_geom_create();
@@ -565,6 +565,47 @@ void CRenderTarget::phase_scene_begin(VkRenderingFlags flags)
     RCache.set_Z(TRUE);
     RCache.set_ZWrite(TRUE);
     RCache.set_ZFunc(D3DCMP_LESSEQUAL);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// phase_occq — depth/stencil-only pass for light volume occlusion queries
+// ─────────────────────────────────────────────────────────────────────────────
+void CRenderTarget::phase_occq()
+{
+    VkCommandBuffer cmd = GetFrameCmd();
+
+    if (m_bRenderingPassActive)
+    {
+        vkCmdEndRendering(cmd);
+        m_bRenderingPassActive = false;
+    }
+
+    // Flush any pending uploads outside the render pass so vk_EnsureRenderPassActive
+    // won't try to close the pass mid-query during light::vis_prepare().
+    if (HW.HasPendingTransfers())
+        HW.FlushDeferredTransfers();
+
+    // Reset completed/abandoned occlusion queries OUTSIDE any render pass (Vulkan spec).
+    HW.vk_ResetPendingOccqQueries(cmd);
+
+    // Ensure G-Buffer depth/stencil writes are visible to occlusion depth/stencil tests.
+    VkMemoryBarrier memBar{};
+    memBar.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    memBar.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    memBar.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+    vkCmdPipelineBarrier(
+        cmd,
+        VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+        0, 1, &memBar, 0, nullptr, 0, nullptr);
+
+    m_bViewportOverride = false;
+    u_setrt(dwWidth, dwHeight, nullptr, nullptr, nullptr, &pZB);
+
+    RCache.set_Shader(s_occq);
+    RCache.set_CullMode(CULL_CCW);
+    RCache.set_Stencil(TRUE, D3DCMP_LESSEQUAL, 0x01, 0xff, 0x00);
+    RCache.set_ColorWriteEnable(FALSE);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1263,6 +1304,51 @@ void CRenderTarget::phase_combine(VkCommandBuffer cmd, VkImage swapchainImage, V
     // (r__exposure/r__gamma/r__saturation), mblur, and vignette into rt_Color.
     if (!rt_Generic_0 || !rt_Generic_0->pRT || !rt_Color || !rt_Color->pRT) return;
 
+    // ── 7b. Distortion mask → rt_Generic_1 (mirrors r4_rendertarget_phase_combine.cpp) ──
+    // phase_bloom_vk() is done reading rt_Generic_1 and left it COLOR_ATTACHMENT_OPTIMAL.
+    BOOL bDistort = RImplementation.o.distortion_enabled && rt_Generic_1 && rt_Generic_1->pRT;
+    if (bDistort &&
+        RImplementation.GMBase.RGraph.mapStaticSorted.Distort.empty() &&
+        RImplementation.GMBase.RGraph.mapDynamicSorted.Distort.empty() &&
+        RImplementation.GMBase.RGraph.mapHUDSorted.Distort.empty())
+        bDistort = FALSE;
+
+    if (bDistort)
+    {
+        vk_ScopedPass passDistort(cmd, "Distortion Mask", vk_colors::PostProcess);
+
+        u_setrt(rt_Generic_1, nullptr, nullptr, &pZB);
+        RCache.set_RT(rt_Generic_1->pRT, 0);
+        RCache.set_RT(nullptr, 1);
+        RCache.set_ZB(&pZB);
+
+        VkClearAttachment clr{};
+        clr.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        clr.colorAttachment = 0;
+        clr.clearValue.color = {{ 127.f / 255.f, 127.f / 255.f, 0.f, 127.f / 255.f }};
+        VkClearRect rect{};
+        rect.rect.extent = { rt_Generic_1->dwWidth, rt_Generic_1->dwHeight };
+        rect.layerCount = 1;
+        vkCmdClearAttachments(cmd, 1, &clr, 1, &rect);
+
+        RCache.set_CullMode(CULL_CCW);
+        RCache.set_Stencil(FALSE);
+        RCache.set_ColorWriteEnable();
+        RImplementation.GMBase.r_dsgraph_render_distort();
+
+        if (m_bRenderingPassActive)
+        {
+            vkCmdEndRendering(cmd);
+            m_bRenderingPassActive = false;
+        }
+
+        vk_TransitionImageLayout(cmd, rt_Generic_1->pRT->image, VK_IMAGE_ASPECT_COLOR_BIT,
+            rt_Generic_1->pRT->currentLayout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+        rt_Generic_1->pRT->currentLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+
     vk_TransitionImageLayout(cmd, rt_Generic_0->pRT->image, VK_IMAGE_ASPECT_COLOR_BIT,
         rt_Generic_0->pRT->currentLayout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
@@ -1378,9 +1464,9 @@ void CRenderTarget::phase_combine(VkCommandBuffer cmd, VkImage swapchainImage, V
         m_blur_scale.set(mb, -mb).div(12.f);
 
         if (ps_r2_ls_flags.test(R2FLAG_AA))
-            RCache.set_Element(s_combine->E[1]);
+            RCache.set_Element(s_combine->E[bDistort ? 3 : 1]);
         else
-            RCache.set_Element(s_combine->E[2]);
+            RCache.set_Element(s_combine->E[bDistort ? 4 : 2]);
 
         RCache.set_c("e_barrier", ps_r2_aa_barier.x, ps_r2_aa_barier.y, ps_r2_aa_barier.z, 0.f);
         RCache.set_c("e_weights", ps_r2_aa_weight.x, ps_r2_aa_weight.y, ps_r2_aa_weight.z, 0.f);
@@ -1412,6 +1498,14 @@ void CRenderTarget::phase_combine(VkCommandBuffer cmd, VkImage swapchainImage, V
     {
         vkCmdEndRendering(cmd);
         m_bRenderingPassActive = false;
+    }
+    if (bDistort)
+    {
+        vk_TransitionImageLayout(cmd, rt_Generic_1->pRT->image, VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_2_SHADER_READ_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        rt_Generic_1->pRT->currentLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     }
     RCache.set_RT(nullptr, 0);
     RCache.set_RT(nullptr, 1);
@@ -1806,6 +1900,37 @@ void CRenderTarget::phase_smap_spot(class light* L)
         RCache.set_RT(rt_smap_surf->pRT, 0);
         RCache.set_ZB(&rt_smap_dsv);
     }
+
+    RCache.set_CullMode(CULL_CCW);
+    RCache.set_Stencil(FALSE);
+    RCache.set_ColorWriteEnable(FALSE);
+    RCache.set_Z(TRUE);
+    RCache.set_ZWrite(TRUE);
+    RCache.set_ZFunc(D3DCMP_LESSEQUAL);
+}
+
+void CRenderTarget::phase_smap_spot_begin_secondary()
+{
+    if (!rt_smap_surf || !rt_smap_surf->pRT || !rt_smap_depth) return;
+
+    m_bViewportOverride = false;
+    VkCommandBuffer cmd = GetFrameCmd();
+    if (m_bRenderingPassActive)
+    {
+        vkCmdEndRendering(cmd);
+        m_bRenderingPassActive = false;
+    }
+
+    const u32 smapW = rt_smap_surf->pRT->width;
+    const u32 smapH = rt_smap_surf->pRT->height;
+    u_setrt(smapW, smapH,
+        rt_smap_surf->pRT,
+        nullptr, nullptr,
+        &rt_smap_dsv,
+        VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT);
+
+    RCache.set_RT(rt_smap_surf->pRT, 0);
+    RCache.set_ZB(&rt_smap_dsv);
 
     RCache.set_CullMode(CULL_CCW);
     RCache.set_Stencil(FALSE);
@@ -2622,6 +2747,10 @@ void vk_EnsureRenderPassActive(VkCommandBuffer cmd)
         return;
 
     const bool rpDiag = !!strstr(Core.Params, "-vk_rp_diag");
+
+    // Never end an active render pass while an occlusion query is open (VUID-vkCmdEndRendering-None-06999).
+    if (render->Target->m_bRenderingPassActive && HW.HasActiveOccq())
+        return;
 
     if (HW.HasPendingTransfers() || RCache.CheckAndResetRenderPassDirty())
     {

@@ -499,8 +499,18 @@ void vkRenderDeviceRender::End()
     res = HW.vk_Present(imageIndex);
     const float msPresent = perf ? t.GetElapsed_sec()*1000.f : 0.f;
     if (perf)
-        Msg("  VK-FRAME-END  f%u submit=%.3f present=%.3f",
-            Device.dwFrame, msSubmit, msPresent);
+    {
+        static CTimer s_frameDeltaTimer;
+        static bool   s_hasPrevFrame = false;
+        constexpr float kBadFrameMs = 1000.0f / 120.0f; // 8.333 ms (< 120 FPS)
+        const float msFrame = s_hasPrevFrame ? s_frameDeltaTimer.GetElapsed_sec() * 1000.f : 0.f;
+        s_frameDeltaTimer.Start();
+        s_hasPrevFrame = true;
+        const float instFps = (msFrame > 0.001f) ? (1000.0f / msFrame) : 0.f;
+        const char* tag = (msFrame > kBadFrameMs) ? "[BAD]" : "[GOOD]";
+        Msg("  VK-FRAME-END  f%u %s frame=%.2fms (%.0ffps) submit=%.3f present=%.3f",
+            Device.dwFrame, tag, msFrame, instFps, msSubmit, msPresent);
+    }
 
     if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR)
         HW.vk_RecreateSwapchain();

@@ -398,24 +398,40 @@ VkPipeline vk_PipelineCacheManager::BindCurrentState(VkCommandBuffer cmdBuffer, 
     }
 #endif
 
-    // 4. Look up in hash map
+    // Fast-path: state was marked dirty (e.g. redundant set_States), but the resulting
+    // pipeline key is identical to the already-bound pipeline on this context.
+    if (ctx->m_hasLastDesc && ctx->m_lastBoundEntry && desc == ctx->m_lastDesc)
     {
-        u64* w = ctx ? &ctx->diag_lockWaitTicks_pipe : nullptr;
-        vk_ScopedLockTimer lt(w);
-        std::lock_guard<std::mutex> lock(m_mutex);
+        ctx->diag_pipeHits++;
+        ApplyDynamicStates(ctx->m_lastBoundEntry->pipeline);
+        ctx->m_pipelineDirty = false;
+        return ctx->m_lastBoundEntry->pipeline;
+    }
+
+    // 4. Look up in hash map
+    const PipelineEntry* foundEntry = nullptr;
+    {
+        std::unique_lock<std::mutex> lock(m_mutex, std::defer_lock);
+        {
+            u64* w = ctx ? &ctx->diag_lockWaitTicks_pipe : nullptr;
+            vk_ScopedLockTimer lt(w);
+            lock.lock();
+        }
         if (ctx) ctx->diag_pipeMisses++;
 
         auto it = m_pipelines.find(desc);
         if (it != m_pipelines.end())
-        {
-            ApplyDynamicStates(it->second.pipeline);
-            ctx->m_lastBoundLayout = it->second.layout;
-            ctx->m_lastBoundEntry  = &it->second;
-            ctx->m_lastDesc = desc;
-            ctx->m_hasLastDesc = true;
-            ctx->m_pipelineDirty = false;
-            return it->second.pipeline;
-        }
+            foundEntry = &it->second;
+    }
+    if (foundEntry)
+    {
+        ApplyDynamicStates(foundEntry->pipeline);
+        ctx->m_lastBoundLayout = foundEntry->layout;
+        ctx->m_lastBoundEntry  = foundEntry;
+        ctx->m_lastDesc = desc;
+        ctx->m_hasLastDesc = true;
+        ctx->m_pipelineDirty = false;
+        return foundEntry->pipeline;
     }
 
     // 5. Not found — compile a new pipeline.
@@ -426,9 +442,12 @@ VkPipeline vk_PipelineCacheManager::BindCurrentState(VkCommandBuffer cmdBuffer, 
     // rare once the cache warms up across a level).
     PipelineEntry entry;
     {
-        u64* w = ctx ? &ctx->diag_lockWaitTicks_pipe : nullptr;
-        vk_ScopedLockTimer lt(w);
-        std::lock_guard<std::mutex> compileLock(m_compileMutex);
+        std::unique_lock<std::mutex> compileLock(m_compileMutex, std::defer_lock);
+        {
+            u64* w = ctx ? &ctx->diag_lockWaitTicks_pipe : nullptr;
+            vk_ScopedLockTimer lt(w);
+            compileLock.lock();
+        }
         if (ctx) ctx->diag_pipeCompiles++;
         entry = CompilePipeline(desc);
     }

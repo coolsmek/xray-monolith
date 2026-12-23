@@ -1130,7 +1130,8 @@ IC void CBackend::Render(D3DPRIMITIVETYPE _T, u32 baseV, u32 startV, u32 countV,
     vk_EnsureRenderPassActive(m_ctx->m_activeCmdBuffer);
     
     u64 a = dp ? CPU::GetCLK() : 0;
-    PipelineCache.BindCurrentState(m_ctx->m_activeCmdBuffer, m_ctx);
+    if (PipelineCache.BindCurrentState(m_ctx->m_activeCmdBuffer, m_ctx) == VK_NULL_HANDLE)
+        return;
     u64 b = dp ? CPU::GetCLK() : 0;
 
     // ─── THE TRANSFORMATION UNIFORM FLUSH HARNESS ───
@@ -1217,7 +1218,8 @@ IC void CBackend::Render(D3DPRIMITIVETYPE _T, u32 startV, u32 PC)
 #if defined(USE_VK)
     m_ctx->m_PrimitiveTopology = (D3D_PRIMITIVE_TOPOLOGY)_T;
     vk_EnsureRenderPassActive(m_ctx->m_activeCmdBuffer);
-    PipelineCache.BindCurrentState(m_ctx->m_activeCmdBuffer, m_ctx);
+    if (PipelineCache.BindCurrentState(m_ctx->m_activeCmdBuffer, m_ctx) == VK_NULL_HANDLE)
+        return;
     if (!m_ctx->pRT[0]) {
         // UI: force no-cull, but keep the dynamic-state cache coherent so the
         // next 3D draw re-applies its real cull mode via ApplyDynamicStates.

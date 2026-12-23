@@ -174,6 +174,14 @@ public:
     std::vector<std::array<std::array<VkCommandPool,   VK_GBUFFER_WORKERS>, VK_SMAP_MAX_CASCADES>> m_vkShadowWorkerPools;     // [frame][cascade][worker]
     std::vector<std::array<std::array<VkCommandBuffer, VK_GBUFFER_WORKERS>, VK_SMAP_MAX_CASCADES>> m_vkShadowWorkerSecondary; // [frame][cascade][worker]
 
+    // MT secondary-light (spot/omnipart) shadow-map recording: one pool per [frame][worker]
+    // (reset once at start of Phase C) with up to VK_SPOT_SMAP_MAX_BATCHES secondary CBs so
+    // multiple smap_ID atlas fills in the same frame never overwrite an in-use secondary.
+    static constexpr uint32_t VK_SPOT_SMAP_MAX_BATCHES = 8;
+    std::vector<std::array<VkCommandPool, VK_GBUFFER_WORKERS>> m_vkSpotShadowWorkerPools; // [frame][worker]
+    std::vector<std::array<std::array<VkCommandBuffer, VK_GBUFFER_WORKERS>, VK_SPOT_SMAP_MAX_BATCHES>> m_vkSpotShadowWorkerSecondary; // [frame][batch][worker]
+    void vk_ResetSpotShadowWorkerPools(uint32_t frameSlot);
+
     // ── Synchronisation (double-buffered) ─────────────────────────────────────
     static constexpr uint32_t MAX_FRAMES_IN_FLIGHT  = 2;
     VkSemaphore             m_vkImageAvailable[MAX_FRAMES_IN_FLIGHT] {};
@@ -209,6 +217,37 @@ public:
 
     // ── Pipeline cache (shared across all PSO compilations) ───────────────────
     VkPipelineCache         m_vkPipelineCache       = VK_NULL_HANDLE;
+
+    // ── Occlusion Query Pool (point/spot light visibility culling) ────────────
+    static constexpr uint32_t VK_OCCQ_POOL_SIZE = 8192;
+    static constexpr uint32_t VK_OCCQ_INVALID   = 0xFFFFFFFFu;
+    enum class VkOccqState : uint8_t
+    {
+        Uninitialized = 0,
+        Reset,
+        InFlight,
+        NeedsReset,
+        FreedPending,
+    };
+    VkQueryPool             m_vkOccqPool            = VK_NULL_HANDLE;
+    bool                    m_vkOccqPoolInitialized = false;
+    VkOccqState             m_vkOccqState[VK_OCCQ_POOL_SIZE] {};
+    bool                    m_vkOccqActive[VK_OCCQ_POOL_SIZE] {};
+    uint32_t                m_vkOccqSubmitFrame[VK_OCCQ_POOL_SIZE] {};
+    bool                    m_vkOccqResultRead[VK_OCCQ_POOL_SIZE] {};
+    uint32_t                m_vkActiveOccqCount     = 0;
+    xr_vector<uint32_t>     m_vkOccqFreeList;
+    std::mutex              m_vkOccqMutex;
+
+    void                    vk_CreateOccqPool();
+    void                    vk_DestroyOccqPool();
+    uint32_t                vk_AllocOccqSlot();
+    void                    vk_FreeOccqSlot(uint32_t slot);
+    void                    vk_ResetPendingOccqQueries(VkCommandBuffer cmd);
+    void                    vk_BeginOccq(uint32_t slot);
+    void                    vk_EndOccq(uint32_t slot);
+    HRESULT                 vk_GetOccqData(uint32_t slot, void* pData, UINT DataSize, UINT Flags);
+    bool                    HasActiveOccq() const { return m_vkActiveOccqCount > 0; }
 
     // ── Physical device properties ────────────────────────────────────────────
     VkPhysicalDeviceProperties          m_vkDevProps    {};

@@ -4,6 +4,14 @@
 #include "SkeletonCustom.h"
 
 extern int ps_r2_shadow_omnipart_vischeck;
+#if defined(USE_VK)
+extern float g_vkLightsCapMs;
+extern float g_vkLightsSmapMs;
+extern float g_vkLightsAccMs;
+extern u32   g_vkSpotShadowBatchIdx;
+extern u32   vk_SpotShadowMTWorkerCount(const xr_vector<light*>& batchLights, u32 batchIdx);
+extern void  vk_RenderSpotShadowBatchMT(const xr_vector<light*>& batchLights, u32 batchIdx, u32 workerCount);
+#endif
 
 bool check_grass_shadow(light* L, CFrustum VB)
 {
@@ -163,6 +171,142 @@ void CRender::render_lights(light_Package& LP)
 				xr_vector<light*>& source = LP.v_shadowed;
 				light* L = source.back();
 				u16			sid = L->vis.smap_ID;
+#if defined(USE_VK)
+				static const bool s_vkRperf = !!strstr(Core.Params, "-vk_render_perf");
+				CTimer tSub;
+				struct VkSpotBatchEntry
+				{
+					light* L;
+					bool   bForward;
+					bool   bGrass;
+				};
+				static xr_vector<VkSpotBatchEntry> s_vkBatch;
+				static xr_vector<light*>           s_vkMtLights;
+				s_vkBatch.clear();
+				s_vkMtLights.clear();
+
+				if (s_vkRperf) tSub.Start();
+				while (!source.empty())
+				{
+					L = source.back();
+					if (L->vis.smap_ID != sid)	break;
+					source.pop_back();
+					phase = PHASE_SMAP;
+
+					bool decorative_light = false;
+					{
+						if ((L->decor_object[0] && !L->decor_object[0]->getDestroy()) || (L->decor_object[1] && !L->decor_object[1]->getDestroy()) || (L->decor_object[2] && !L->decor_object[2]->getDestroy()) || (L->decor_object[3] && !L->decor_object[3]->getDestroy()) || (L->decor_object[4] && !L->decor_object[4]->getDestroy()) || (L->decor_object[5] && !L->decor_object[5]->getDestroy()))
+						{
+							for (int f = 0; f < 6; f++)
+							{
+								if (L->decor_object[f] && !L->decor_object[f]->getDestroy())
+								{
+									L->decor_object[f]->renderable_Render(&L->GMLight);
+									decorative_light = true;
+								}
+							}
+						}
+						else
+						{
+							if (L->m_moving_frames < 32u)
+							{
+								L->GMLight.RGraph.clear_static<false>();
+								L->GMLight.traverse((CSector*)L->SpatialComponent->spatial.sector, L->X.S.frustum, L->position, L->X.S.combine);
+								L->GMLight.r_dsgraph_capture_static();
+								L->m_moving_frames++;
+							}
+							L->GMLight.r_dsgraph_capture_dynamic(L->ignore_object);
+						}
+					}
+
+					bool bDeffered_Shadows = L->GMLight.RGraph.mapStaticPasses[0][0].size() || L->GMLight.RGraph.mapDynamicPasses[0][0].size();
+					bool bForward_Shadows  = L->GMLight.RGraph.mapStaticPasses[1][0].size() || L->GMLight.RGraph.mapDynamicPasses[1][0].size() || L->GMLight.RGraph.mapStaticSorted.Sorted.size() || L->GMLight.RGraph.mapDynamicSorted.Sorted.size();
+					if (bDeffered_Shadows || bForward_Shadows)
+					{
+						L_spot_s.push_back(L);
+						L->X.S.transluent = FALSE;
+						const bool bGrass = (Details && Details->dtFS && check_grass_shadow(L, ViewBase) && L->flags.bShadow && !decorative_light);
+						s_vkBatch.push_back({ L, bForward_Shadows, bGrass });
+						if (bDeffered_Shadows)
+							s_vkMtLights.push_back(L);
+					}
+					else if (L->flags.bVolumetric && ps_r2_ls_flags.test(R2FLAG_VOLUMETRIC_LIGHTS))
+					{
+						L_spot_s.push_back(L);
+					}
+				}
+				if (s_vkRperf) g_vkLightsCapMs += tSub.GetElapsed_sec() * 1000.f;
+
+				if (!s_vkBatch.empty())
+				{
+					if (s_vkRperf) tSub.Start();
+					phase = PHASE_SMAP;
+					const u32 batchIdx    = g_vkSpotShadowBatchIdx;
+					const u32 workerCount = vk_SpotShadowMTWorkerCount(s_vkMtLights, batchIdx);
+					if (workerCount >= 2)
+					{
+						g_vkSpotShadowBatchIdx++;
+						Target->phase_smap_spot_begin_secondary();
+						vk_RenderSpotShadowBatchMT(s_vkMtLights, batchIdx, workerCount);
+						Target->phase_smap_direct_end_secondary();
+
+						// Inline post-pass for rare grass / translucent shadow lights
+						for (const auto& entry : s_vkBatch)
+						{
+							light* eL = entry.L;
+							if (entry.bGrass)
+							{
+								Target->phase_smap_spot(eL);
+								RCache.set_xform_world(Fidentity);
+								RCache.set_xform_view(eL->X.S.view);
+								RCache.set_xform_project(eL->X.S.project);
+								Details->fade_distance = -1;
+								Details->light_position.set(eL->position);
+								Details->hw_Render(eL);
+							}
+							if (entry.bForward)
+							{
+								eL->X.S.transluent = TRUE;
+								Target->phase_smap_spot_tsh(eL);
+								RCache.set_xform_world(Fidentity);
+								RCache.set_xform_view(eL->X.S.view);
+								RCache.set_xform_project(eL->X.S.project);
+								eL->GMLight.r_dsgraph_render_static(1, false);
+								eL->GMLight.r_dsgraph_render_dynamic(1, true);
+								eL->GMLight.r_dsgraph_render_sorted();
+							}
+						}
+					}
+					else
+					{
+						for (const auto& entry : s_vkBatch)
+						{
+							light* eL = entry.L;
+							Target->phase_smap_spot(eL);
+							RCache.set_xform_world(Fidentity);
+							RCache.set_xform_view(eL->X.S.view);
+							RCache.set_xform_project(eL->X.S.project);
+							eL->GMLight.r_dsgraph_render_static(0, false);
+							eL->GMLight.r_dsgraph_render_dynamic(0, true);
+							if (entry.bGrass)
+							{
+								Details->fade_distance = -1;
+								Details->light_position.set(eL->position);
+								Details->hw_Render(eL);
+							}
+							if (entry.bForward)
+							{
+								eL->X.S.transluent = TRUE;
+								Target->phase_smap_spot_tsh(eL);
+								eL->GMLight.r_dsgraph_render_static(1, false);
+								eL->GMLight.r_dsgraph_render_dynamic(1, true);
+								eL->GMLight.r_dsgraph_render_sorted();
+							}
+						}
+					}
+					if (s_vkRperf) g_vkLightsSmapMs += tSub.GetElapsed_sec() * 1000.f;
+				}
+#else
 				while (!source.empty())
 				{
 					if (source.empty())		break;
@@ -235,11 +379,17 @@ void CRender::render_lights(light_Package& LP)
 						L_spot_s.push_back(L);
 					}
 				}
+#endif
 			}
 			//		if (was_spot_shadowed)		->	accum spot shadowed
 			if (!L_spot_s.empty())
 			{
 				PROF_EVENT("ACCUM_SPOT");
+#if defined(USE_VK)
+				static const bool s_vkRperfAcc = !!strstr(Core.Params, "-vk_render_perf");
+				CTimer tAcc;
+				if (s_vkRperfAcc) tAcc.Start();
+#endif
 				stats.ls_shadowed_rendered += (u32)L_spot_s.size();
 				for (light* L : L_spot_s)
 				{
@@ -269,6 +419,9 @@ void CRender::render_lights(light_Package& LP)
 				}
 
 				L_spot_s.clear();
+#if defined(USE_VK)
+				if (s_vkRperfAcc) g_vkLightsAccMs += tAcc.GetElapsed_sec() * 1000.f;
+#endif
 			}
 		}
 	}

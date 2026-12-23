@@ -358,6 +358,8 @@ void CHW::CreateDevice(HWND hw, bool move_window)
     if (!g_vkCmdSetPrimitiveTopology) g_vkCmdSetPrimitiveTopology = (PFN_vkCmdSetPrimitiveTopology)vkGetDeviceProcAddr(m_vkDevice, "vkCmdSetPrimitiveTopologyEXT");
     R_ASSERT2(g_vkCmdSetPrimitiveTopology, "Failed to load vkCmdSetPrimitiveTopology");
 
+    vk_CreateOccqPool();
+
 #ifdef VK_ENABLE_TESTS
     int fails = vk_TestRegistry::Get().RunAll();
     if (fails > 0)
@@ -570,6 +572,8 @@ void CHW::CreateDevice_NoSwapchain(HWND hw, bool move_window, u32 width, u32 hei
     if (!g_vkCmdSetPrimitiveTopology) g_vkCmdSetPrimitiveTopology = (PFN_vkCmdSetPrimitiveTopology)vkGetDeviceProcAddr(m_vkDevice, "vkCmdSetPrimitiveTopologyEXT");
     R_ASSERT2(g_vkCmdSetPrimitiveTopology, "Failed to load vkCmdSetPrimitiveTopology");
 
+    vk_CreateOccqPool();
+
 #ifdef VK_ENABLE_TESTS
     int fails = vk_TestRegistry::Get().RunAll();
     if (fails > 0)
@@ -654,9 +658,24 @@ void CHW::DestroyDevice()
     m_vkShadowWorkerPools.clear();
     m_vkShadowWorkerSecondary.clear();
 
+    for (size_t i = 0; i < m_vkSpotShadowWorkerPools.size(); ++i)
+    {
+        for (uint32_t w = 0; w < VK_GBUFFER_WORKERS; ++w)
+        {
+            if (m_vkSpotShadowWorkerPools[i][w] != VK_NULL_HANDLE)
+            {
+                vkDestroyCommandPool(m_vkDevice, m_vkSpotShadowWorkerPools[i][w], nullptr);
+                m_vkSpotShadowWorkerPools[i][w] = VK_NULL_HANDLE;
+            }
+        }
+    }
+    m_vkSpotShadowWorkerPools.clear();
+    m_vkSpotShadowWorkerSecondary.clear();
+
     void vk_Texture_Cleanup();
     vk_Texture_Cleanup();
 
+    vk_DestroyOccqPool();
     vk_DestroySyncObjects();
     vk_DestroyFramebuffers();
     vk_DestroyDepthBuffer();
@@ -1236,6 +1255,49 @@ void CHW::vk_CreateCommandBuffers()
             }
         }
     }
+
+    m_vkSpotShadowWorkerPools.resize(MAX_FRAMES_IN_FLIGHT);
+    m_vkSpotShadowWorkerSecondary.resize(MAX_FRAMES_IN_FLIGHT);
+    for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i)
+    {
+        for (uint32_t w = 0; w < VK_GBUFFER_WORKERS; ++w)
+        {
+            VkCommandPoolCreateInfo cpci{};
+            cpci.sType            = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+            cpci.queueFamilyIndex = m_vkGraphicsQF;
+            cpci.flags            = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+            CHK_VK(vkCreateCommandPool(m_vkDevice, &cpci, nullptr, &m_vkSpotShadowWorkerPools[i][w]));
+
+            string64 poolName;
+            xr_sprintf(poolName, "SpotShadow Worker Pool f%u w%u", i, w);
+            vk_SetDebugName(m_vkDevice, VK_OBJECT_TYPE_COMMAND_POOL, (uint64_t)m_vkSpotShadowWorkerPools[i][w], poolName);
+
+            VkCommandBufferAllocateInfo wsai{};
+            wsai.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+            wsai.commandPool        = m_vkSpotShadowWorkerPools[i][w];
+            wsai.level              = VK_COMMAND_BUFFER_LEVEL_SECONDARY;
+            wsai.commandBufferCount = 1;
+            for (uint32_t b = 0; b < VK_SPOT_SMAP_MAX_BATCHES; ++b)
+            {
+                CHK_VK(vkAllocateCommandBuffers(m_vkDevice, &wsai, &m_vkSpotShadowWorkerSecondary[i][b][w]));
+
+                string64 cbName;
+                xr_sprintf(cbName, "SpotShadow Worker CB f%u b%u w%u", i, b, w);
+                vk_SetDebugName(m_vkDevice, VK_OBJECT_TYPE_COMMAND_BUFFER, (uint64_t)m_vkSpotShadowWorkerSecondary[i][b][w], cbName);
+            }
+        }
+    }
+}
+
+void CHW::vk_ResetSpotShadowWorkerPools(uint32_t frameSlot)
+{
+    if (m_vkDevice == VK_NULL_HANDLE || frameSlot >= m_vkSpotShadowWorkerPools.size())
+        return;
+    for (uint32_t w = 0; w < VK_GBUFFER_WORKERS; ++w)
+    {
+        if (m_vkSpotShadowWorkerPools[frameSlot][w] != VK_NULL_HANDLE)
+            vkResetCommandPool(m_vkDevice, m_vkSpotShadowWorkerPools[frameSlot][w], 0);
+    }
 }
 
 // ─── Sync objects ─────────────────────────────────────────────────────────────
@@ -1424,6 +1486,242 @@ void CHW::FlushDeferredTransfers()
     {
         t.cleanup();
     }
+}
+
+// ─── Light Occlusion Query Pool (VK_QUERY_TYPE_OCCLUSION) ────────────────────
+
+void CHW::vk_CreateOccqPool()
+{
+    std::lock_guard<std::mutex> lock(m_vkOccqMutex);
+    if (m_vkDevice == VK_NULL_HANDLE || m_vkOccqPool != VK_NULL_HANDLE) return;
+
+    VkQueryPoolCreateInfo ci{};
+    ci.sType      = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+    ci.queryType  = VK_QUERY_TYPE_OCCLUSION;
+    ci.queryCount = VK_OCCQ_POOL_SIZE;
+
+    VkResult res = vkCreateQueryPool(m_vkDevice, &ci, nullptr, &m_vkOccqPool);
+    if (res != VK_SUCCESS)
+    {
+        Msg("! VK: vkCreateQueryPool(OCCLUSION, %u) failed (%d) — light occlusion disabled", VK_OCCQ_POOL_SIZE, (int)res);
+        m_vkOccqPool = VK_NULL_HANDLE;
+        return;
+    }
+
+    m_vkOccqPoolInitialized = false;
+    m_vkActiveOccqCount     = 0;
+    m_vkOccqFreeList.clear();
+    m_vkOccqFreeList.reserve(VK_OCCQ_POOL_SIZE);
+    for (uint32_t i = 0; i < VK_OCCQ_POOL_SIZE; ++i)
+    {
+        m_vkOccqState[i]       = VkOccqState::Uninitialized;
+        m_vkOccqActive[i]      = false;
+        m_vkOccqSubmitFrame[i] = 0;
+        m_vkOccqResultRead[i]  = false;
+        m_vkOccqFreeList.push_back(VK_OCCQ_POOL_SIZE - 1 - i);
+    }
+}
+
+void CHW::vk_DestroyOccqPool()
+{
+    std::lock_guard<std::mutex> lock(m_vkOccqMutex);
+    if (m_vkOccqPool != VK_NULL_HANDLE && m_vkDevice != VK_NULL_HANDLE)
+    {
+        vkDestroyQueryPool(m_vkDevice, m_vkOccqPool, nullptr);
+        m_vkOccqPool = VK_NULL_HANDLE;
+    }
+    m_vkOccqPoolInitialized = false;
+    m_vkActiveOccqCount     = 0;
+    m_vkOccqFreeList.clear();
+}
+
+uint32_t CHW::vk_AllocOccqSlot()
+{
+    std::lock_guard<std::mutex> lock(m_vkOccqMutex);
+    if (m_vkOccqPool == VK_NULL_HANDLE)
+        return VK_OCCQ_INVALID;
+
+    if (!m_vkOccqFreeList.empty())
+    {
+        uint32_t slot = m_vkOccqFreeList.back();
+        m_vkOccqFreeList.pop_back();
+        m_vkOccqActive[slot]     = false;
+        m_vkOccqResultRead[slot] = false;
+        return slot;
+    }
+
+    // Reclaim a FreedPending slot (e.g. during save/level reload before a frame
+    // renders to run vk_ResetPendingOccqQueries). Moving it to NeedsReset preserves
+    // m_vkOccqSubmitFrame/ResultRead so GPU reset still waits for in-flight safety,
+    // and avoids permanently leaving the new light with vis.Q == nullptr.
+    for (uint32_t i = 0; i < VK_OCCQ_POOL_SIZE; ++i)
+    {
+        if (m_vkOccqState[i] == VkOccqState::FreedPending)
+        {
+            m_vkOccqState[i]  = VkOccqState::NeedsReset;
+            m_vkOccqActive[i] = false;
+            return i;
+        }
+    }
+
+    static bool s_warnedExhausted = false;
+    if (!s_warnedExhausted)
+    {
+        s_warnedExhausted = true;
+        Msg("! [VK] Occlusion query pool exhausted (%u slots) — additional lights will fail-open", VK_OCCQ_POOL_SIZE);
+    }
+    return VK_OCCQ_INVALID;
+}
+
+void CHW::vk_FreeOccqSlot(uint32_t slot)
+{
+    std::lock_guard<std::mutex> lock(m_vkOccqMutex);
+    if (slot >= VK_OCCQ_POOL_SIZE || m_vkOccqPool == VK_NULL_HANDLE) return;
+    m_vkOccqActive[slot] = false;
+    if (m_vkOccqState[slot] == VkOccqState::Reset || m_vkOccqState[slot] == VkOccqState::Uninitialized)
+    {
+        m_vkOccqFreeList.push_back(slot);
+    }
+    else
+    {
+        m_vkOccqState[slot] = VkOccqState::FreedPending;
+    }
+}
+
+void CHW::vk_ResetPendingOccqQueries(VkCommandBuffer cmd)
+{
+    std::lock_guard<std::mutex> lock(m_vkOccqMutex);
+    if (m_vkOccqPool == VK_NULL_HANDLE || cmd == VK_NULL_HANDLE) return;
+
+    if (!m_vkOccqPoolInitialized)
+    {
+        vkCmdResetQueryPool(cmd, m_vkOccqPool, 0, VK_OCCQ_POOL_SIZE);
+        for (uint32_t i = 0; i < VK_OCCQ_POOL_SIZE; ++i)
+        {
+            m_vkOccqState[i]      = VkOccqState::Reset;
+            m_vkOccqActive[i]     = false;
+            m_vkOccqResultRead[i] = false;
+        }
+        m_vkOccqPoolInitialized = true;
+        return;
+    }
+
+    const uint32_t curFrame = Device.dwFrame;
+    for (uint32_t i = 0; i < VK_OCCQ_POOL_SIZE; ++i)
+    {
+        if (m_vkOccqState[i] == VkOccqState::NeedsReset)
+        {
+            if (m_vkOccqResultRead[i] || curFrame >= m_vkOccqSubmitFrame[i] + MAX_FRAMES_IN_FLIGHT)
+            {
+                vkCmdResetQueryPool(cmd, m_vkOccqPool, i, 1);
+                m_vkOccqState[i]      = VkOccqState::Reset;
+                m_vkOccqResultRead[i] = false;
+            }
+        }
+        else if (m_vkOccqState[i] == VkOccqState::FreedPending)
+        {
+            if (m_vkOccqResultRead[i] || curFrame >= m_vkOccqSubmitFrame[i] + MAX_FRAMES_IN_FLIGHT)
+            {
+                vkCmdResetQueryPool(cmd, m_vkOccqPool, i, 1);
+                m_vkOccqState[i]      = VkOccqState::Reset;
+                m_vkOccqResultRead[i] = false;
+                m_vkOccqFreeList.push_back(i);
+            }
+        }
+    }
+}
+
+void CHW::vk_BeginOccq(uint32_t slot)
+{
+    if (slot >= VK_OCCQ_POOL_SIZE || m_vkOccqPool == VK_NULL_HANDLE || !m_vkOccqPoolInitialized)
+        return;
+    VkCommandBuffer cmd = RCache.GetActiveCommandBuffer();
+    if (cmd == VK_NULL_HANDLE) return;
+
+    if (m_vkOccqState[slot] != VkOccqState::Reset)
+    {
+        // Light cleared vis.pending (e.g. camera entered volume) without calling vis_update().
+        // Mark NeedsReset so it resets before next frame's phase_occq, and fail-open this frame.
+        if (m_vkOccqState[slot] == VkOccqState::InFlight)
+        {
+            m_vkOccqState[slot]      = VkOccqState::NeedsReset;
+            m_vkOccqResultRead[slot] = false;
+        }
+        m_vkOccqActive[slot] = false;
+        return;
+    }
+
+    vkCmdBeginQuery(cmd, m_vkOccqPool, slot, 0);
+    m_vkOccqState[slot]       = VkOccqState::InFlight;
+    m_vkOccqActive[slot]      = true;
+    m_vkOccqSubmitFrame[slot] = Device.dwFrame;
+    m_vkOccqResultRead[slot]  = false;
+    ++m_vkActiveOccqCount;
+}
+
+void CHW::vk_EndOccq(uint32_t slot)
+{
+    if (slot >= VK_OCCQ_POOL_SIZE || m_vkOccqPool == VK_NULL_HANDLE) return;
+    if (!m_vkOccqActive[slot]) return;
+    VkCommandBuffer cmd = RCache.GetActiveCommandBuffer();
+    if (cmd != VK_NULL_HANDLE)
+        vkCmdEndQuery(cmd, m_vkOccqPool, slot);
+    m_vkOccqActive[slot] = false;
+    if (m_vkActiveOccqCount > 0) --m_vkActiveOccqCount;
+}
+
+HRESULT CHW::vk_GetOccqData(uint32_t slot, void* pData, UINT DataSize, UINT Flags)
+{
+    auto writeFailOpen = [&]() {
+        if (pData && DataSize >= sizeof(uint64_t))
+            *reinterpret_cast<uint64_t*>(pData) = 0xFFFFFFFFull;
+        else if (pData && DataSize >= sizeof(uint32_t))
+            *reinterpret_cast<uint32_t*>(pData) = 0xFFFFFFFFu;
+    };
+
+    if (slot >= VK_OCCQ_POOL_SIZE || m_vkOccqPool == VK_NULL_HANDLE || !m_vkOccqPoolInitialized)
+    {
+        writeFailOpen();
+        return S_OK;
+    }
+    if (m_vkOccqState[slot] != VkOccqState::InFlight)
+    {
+        writeFailOpen();
+        return S_OK;
+    }
+    if (m_vkOccqSubmitFrame[slot] == Device.dwFrame)
+    {
+        if (Flags == 0) { writeFailOpen(); return S_OK; }
+        return S_FALSE;
+    }
+
+    uint64_t result = 0;
+    VkResult vr = vkGetQueryPoolResults(
+        m_vkDevice, m_vkOccqPool, slot, 1,
+        sizeof(uint64_t), &result, sizeof(uint64_t),
+        VK_QUERY_RESULT_64_BIT);
+
+    if (vr == VK_NOT_READY)
+    {
+        if (Flags == 0) { writeFailOpen(); return S_OK; }
+        return S_FALSE;
+    }
+    if (vr != VK_SUCCESS)
+    {
+        m_vkOccqState[slot]      = VkOccqState::NeedsReset;
+        m_vkOccqResultRead[slot] = false;
+        writeFailOpen();
+        return E_FAIL;
+    }
+
+    if (pData && DataSize >= sizeof(uint64_t))
+        *reinterpret_cast<uint64_t*>(pData) = result;
+    else if (pData && DataSize >= sizeof(uint32_t))
+        *reinterpret_cast<uint32_t*>(pData) = static_cast<uint32_t>(result);
+
+    m_vkOccqState[slot]      = VkOccqState::NeedsReset;
+    m_vkOccqResultRead[slot] = true;
+    return S_OK;
 }
 
 CHW HW;
