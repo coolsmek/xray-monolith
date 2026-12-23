@@ -945,30 +945,30 @@ void CRender::render_sun_cascade(u32 cascade_ind)
     #if defined(USE_DX10) || defined(USE_DX11)
                     PIX_EVENT(SE_SUN_SMAP);
     #endif
-    #if defined(USE_DX11)
-                    Target->phase_smap_direct(fuckingsun, RImplementation.o.ssfx_core ? cascade_ind : SE_SUN_FAR);
-    #else // might need to remove this #else line...
 #if defined(USE_VK)
-                // Increment 14 Pass 4: record the priority-0 caster graph on ttapi workers.
-                const u32 vkMtWorkers = vk_ShadowMTWorkerCount(cascade.GMCascade, cascade_ind);
-                Target->phase_smap_direct(fuckingsun, SE_SUN_FAR,
-                    vkMtWorkers ? VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT : 0);
-                RCache.set_xform_world(Fidentity);
-                RCache.set_xform_view(Fidentity);
-                RCache.set_xform_project(fuckingsun->X.D.combine);
-                if (vkMtWorkers && Target->m_bRenderingPassActive)
-                {
-                    VK_SH_PERF(g_vkShadowMtMs);
-                    vk_RenderShadowCascadeMT(cascade.GMCascade, cascade_ind, vkMtWorkers);
-                    // Grass/tsh below reopen the smap lazily (LOAD) on the primary.
-                    Target->phase_smap_direct_end_secondary();
+                    // Increment 14 Pass 4: record the priority-0 caster graph on ttapi workers.
+                    const u32 vkMtWorkers = vk_ShadowMTWorkerCount(cascade.GMCascade, cascade_ind);
+                    Target->phase_smap_direct(fuckingsun, SE_SUN_FAR,
+                        vkMtWorkers ? VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT : 0);
                     RCache.set_xform_world(Fidentity);
                     RCache.set_xform_view(Fidentity);
                     RCache.set_xform_project(fuckingsun->X.D.combine);
-                }
-                else
-                    cascade.GMCascade.r_dsgraph_render_graph(0);
+                    if (vkMtWorkers && Target->m_bRenderingPassActive)
+                    {
+                        VK_SH_PERF(g_vkShadowMtMs);
+                        vk_RenderShadowCascadeMT(cascade.GMCascade, cascade_ind, vkMtWorkers);
+                        // Grass/tsh below reopen the smap lazily (LOAD) on the primary.
+                        Target->phase_smap_direct_end_secondary();
+                        RCache.set_xform_world(Fidentity);
+                        RCache.set_xform_view(Fidentity);
+                        RCache.set_xform_project(fuckingsun->X.D.combine);
+                    }
+                    else
+                        cascade.GMCascade.r_dsgraph_render_graph(0);
 #else
+    #if defined(USE_DX11)
+                    Target->phase_smap_direct(fuckingsun, RImplementation.o.ssfx_core ? cascade_ind : SE_SUN_FAR);
+    #else
                     Target->phase_smap_direct(fuckingsun, SE_SUN_FAR);
     #endif
                     RCache.set_xform_world(Fidentity);

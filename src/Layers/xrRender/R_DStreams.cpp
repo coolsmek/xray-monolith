@@ -44,7 +44,7 @@ void _VertexStream::Create()
 void _VertexStream::Destroy()
 {
 	HW.stats_manager.decrement_stats_vb(pVB);
-#if !defined(USE_DX10) && !defined(USE_DX11)
+#if !defined(USE_DX10) && !defined(USE_DX11) && !defined(USE_VK)
 	dx9_release_reset_resource(pVB, "dynamic vertex buffer");
 #else
 	_RELEASE(pVB);
@@ -212,7 +212,7 @@ void _IndexStream::Create()
 void _IndexStream::Destroy()
 {
 	HW.stats_manager.decrement_stats_ib(pIB);
-#if !defined(USE_DX10) && !defined(USE_DX11)
+#if !defined(USE_DX10) && !defined(USE_DX11) && !defined(USE_VK)
 	dx9_release_reset_resource(pIB, "dynamic index buffer");
 #else
 	_RELEASE(pIB);

@@ -227,7 +227,7 @@ static void HDR10SavePNG(ID3DResource* pSrcTexture)
 #if defined(USE_DX10) || defined(USE_DX11)
 void CRender::ScreenshotImpl(ScreenshotMode mode, LPCSTR name, CMemoryWriter* memory_writer)
 {
-#ifndef USE_DX11 || USE_VK
+#ifndef USE_DX11
 	// demonized: Disable screenshots if HDR is enabled
 	if (ps_r4_hdr10_on) {
 		return;
@@ -439,7 +439,6 @@ void CRender::ScreenshotImpl(ScreenshotMode mode, LPCSTR name, CMemoryWriter* me
 	}
 
 	_RELEASE(pSrcTexture);
-#endif
 }
 
 #else	//	USE_DX10
@@ -783,7 +782,7 @@ void DoAsyncScreenshot()
 #if defined(USE_DX10) || defined(USE_DX11)
 void CRender::TakeScreenshot(LPCSTR path, Fvector2 dimensions, DxEncoding encoding)
 {
-#ifndef USE_DX11 || USE_VK
+#ifndef USE_DX11
 	// demonized: Disable screenshots if HDR is enabled
 	if (ps_r4_hdr10_on) {
 		return;

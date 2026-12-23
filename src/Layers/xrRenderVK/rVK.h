@@ -248,8 +248,12 @@ public:
         RCache.m_ctx->hemi.set_pos_faces(RCache.m_ctx->o_hemi_cube[CROS_impl::CUBE_FACE_POS_X], RCache.m_ctx->o_hemi_cube[CROS_impl::CUBE_FACE_POS_Y], RCache.m_ctx->o_hemi_cube[CROS_impl::CUBE_FACE_POS_Z]);
         RCache.m_ctx->hemi.set_neg_faces(RCache.m_ctx->o_hemi_cube[CROS_impl::CUBE_FACE_NEG_X], RCache.m_ctx->o_hemi_cube[CROS_impl::CUBE_FACE_NEG_Y], RCache.m_ctx->o_hemi_cube[CROS_impl::CUBE_FACE_NEG_Z]);
     }
+    CDSGraphManager GMUI3D = CDSGraphManager(0, 0, { true,true,false,true,false,false,false });
+    virtual IDSGraphManager* GetUI3DGraph() override { return &GMUI3D; }
+
     // ── IRender_interface — core frame pump ───────────────────────────────
     virtual void        Render();
+    virtual void        RenderUI3DDirect() override {}
 
     // ── Remaining pure-virtual stubs (fill in as systems are implemented) ─
     virtual GenerationLevel get_generation()                            { return GENERATION_R2; }
@@ -298,7 +302,7 @@ public:
     virtual void models_Prefetch();
     virtual void models_PrefetchOne(LPCSTR name, bool assert = true);
     virtual void models_Clear(BOOL b_complete);
-    virtual bool models_Exists(LPCSTR name);
+    virtual bool models_Exists(LPCSTR name, bool no_prefetch = false);
     virtual void TakeScreenshot(LPCSTR path, Fvector2 dimensions, DxEncoding encoding = eDXE_A8R8G8B8);
     virtual BOOL occ_visible(vis_data& V)                               { return HOM.visible(V); }
     virtual BOOL occ_visible(Fbox& B)                                   { return HOM.visible(B); }

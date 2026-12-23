@@ -336,7 +336,7 @@ public:
 
 extern ECORE_API CHW HW;
 
-#if !defined(USE_DX10) && !defined(USE_DX11)
+#if !defined(USE_DX10) && !defined(USE_DX11) && !defined(USE_VK)
 extern bool g_dx9_reset_in_progress;
 extern bool g_dx9_scene_active;
 

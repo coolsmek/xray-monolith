@@ -8,14 +8,14 @@
 	#include "../../Include/xrAPI/xrAPI.h"
 #endif
 
-#if !defined(USE_DX10) && !defined(USE_DX11)
+#if !defined(USE_DX10) && !defined(USE_DX11) && !defined(USE_VK)
 bool g_dx9_reset_in_progress = false;
 extern xr_task_group textures_load_tasks;
 #endif
 
 void CResourceManager::reset_begin()
 {
-#if !defined(USE_DX10) && !defined(USE_DX11)
+#if !defined(USE_DX10) && !defined(USE_DX11) && !defined(USE_VK)
 	g_dx9_reset_in_progress = true;
 	// Finish background texture creation before the device enters its lost/reset state.
 	textures_load_tasks.wait();
@@ -59,7 +59,7 @@ void CResourceManager::reset_begin()
 	// destroy DStreams
 	RCache.old_QuadIB = RCache.QuadIB;
 	HW.stats_manager.decrement_stats_ib(RCache.QuadIB);
-#if !defined(USE_DX10) && !defined(USE_DX11)
+#if !defined(USE_DX10) && !defined(USE_DX11) && !defined(USE_VK)
 	dx9_release_reset_resource(RCache.QuadIB, "quad index buffer");
 #else
 	_RELEASE(RCache.QuadIB);
@@ -68,7 +68,7 @@ void CResourceManager::reset_begin()
 	RCache.Index.reset_begin();
 	RCache.Vertex.reset_begin();
 
-#if !defined(USE_DX10) && !defined(USE_DX11)
+#if !defined(USE_DX10) && !defined(USE_DX11) && !defined(USE_VK)
 	// Aliases can keep a default-pool texture alive after its CRT owner was destroyed.
 	for (const auto& entry : m_textures)
 	{
@@ -113,7 +113,7 @@ bool cmp_rt(const CRT* A, const CRT* B) { return A->_order < B->_order; }
 
 void CResourceManager::reset_end()
 {
-#if !defined(USE_DX10) && !defined(USE_DX11)
+#if !defined(USE_DX10) && !defined(USE_DX11) && !defined(USE_VK)
 	g_dx9_reset_in_progress = false;
 #endif
 	// create RDStreams

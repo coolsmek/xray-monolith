@@ -474,7 +474,7 @@ void CResourceManager::_DeleteConstantTable(const R_constant_table* C)
 
 
 //--------------------------------------------------------------------------------------------------------------
-CRT* CResourceManager::_CreateRT(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount, bool useUAV)
+CRT* CResourceManager::_CreateRT(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount, bool useUAV, bool mips)
 {
 #ifdef VK_ENABLE_TESTS
     if (strstr(Core.Params, "-vkdebug_resource_manager")) { Msg("~ VK DEBUG CResourceManager::_CreateRT: %s", Name); xrLogger::FlushLog(); }
@@ -504,7 +504,7 @@ CRT* CResourceManager::_CreateRT(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 Sam
 #ifdef VK_ENABLE_TESTS
             if (strstr(Core.Params, "-vkdebug_resource_manager")) { Msg("~ VK DEBUG CResourceManager::_CreateRT: calling RT->create"); xrLogger::FlushLog(); }
 #endif
-            RT->create(Name, w, h, f, SampleCount);
+            RT->create(Name, w, h, f, SampleCount, useUAV, mips);
         }
         return RT;
     }
@@ -634,6 +634,20 @@ CTexture* CResourceManager::_CreateTexture(LPCSTR _Name)
         }
         return T;
     }
+}
+
+CTexture* CResourceManager::_FindTexture(LPCSTR _Name)
+{
+    if (!_Name || !_Name[0]) return 0;
+    if (0 == xr_strcmp(_Name, "null")) return 0;
+
+    xrCriticalSectionGuard guard(creationGuard);
+    string_path Name;
+    xr_strcpy(Name, _Name);
+    fix_texture_name(Name);
+
+    map_Texture::iterator I = m_textures.find(LPSTR(Name));
+    return I != m_textures.end() ? I->second : 0;
 }
 
 void CResourceManager::_DeleteTexture(const CTexture* T)

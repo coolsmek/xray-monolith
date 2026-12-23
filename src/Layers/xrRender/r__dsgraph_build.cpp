@@ -33,11 +33,35 @@ RenderPacket::RenderPacket(const DSGraphItem<u32, false>& _item, const SPass& pa
     pState = pass.state->state;
     pTextures = pass.T._get();
 
+    // Build sort key (matches upstream grouping: States/GS/HS/DS in high, VS/PS/CS/Tex in low)
+    u64 keyHigh = 0;
+    u64 keyLow = 0;
+
+    keyHigh |= ((u64)pState >> 4 & 0xFFFF) << 48;
+
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
+    keyHigh |= ((u64)pGS >> 4 & 0xFFFF) << 32;
+#endif
+
+#if defined(USE_DX11) || defined(USE_VK)
+    keyHigh |= ((u64)pHS >> 4 & 0xFFFF) << 16;
+    keyHigh |= ((u64)pDS >> 4 & 0xFFFF);
+#endif
+
+    keyLow |= ((u64)pVS >> 4 & 0xFFFF) << 48;
+    keyLow |= ((u64)pPS >> 4 & 0xFFFF) << 32;
+    keyLow |= ((u64)pCS >> 4 & 0xFFFF) << 16;
+    keyLow |= ((u64)pTextures >> 4 & 0xFFFF);
+
+    sortKey = { keyHigh, keyLow };
+
+#ifdef USE_VK
     // Pull the geometry buffers off the visual by casting to IRender_Mesh.
     IRender_Mesh* mesh = dynamic_cast<IRender_Mesh*>(_item.pVisual);
     SGeometry* g = mesh ? mesh->rm_geom._get() : nullptr;
     pVB = g ? g->vb : nullptr;
     pIB = g ? g->ib : nullptr;
+#endif
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

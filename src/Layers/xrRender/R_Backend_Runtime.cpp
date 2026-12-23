@@ -470,31 +470,34 @@ void CBackend::set_Textures(STextureList* _T)
 
 
 	// clear remaining stages (PS)
+#if defined(USE_VK)
 	for (int i = _last_ps + 1; i < mtMaxPixelShaderTextures; i++)
-	// OR - FROM UPSTREAM!
-	// clear remaining stages (PS)
-	// const u32 ps_used = u32(_last_ps + 1);
-	// for (++_last_ps; _last_ps < int(textures_ps_used); _last_ps++)
 	{
 		if (ctx->textures_ps[i])
 		{
 			ctx->textures_ps[i] = 0;
-#if defined(USE_VK)
             ctx->m_texturesDirty = true;
-#endif
+		}
+	}
+#else
+	const u32 ps_used = u32(_last_ps + 1);
+	for (int i = _last_ps + 1; i < int(textures_ps_used); i++)
+	{
+		if (ctx->textures_ps[i])
+		{
+			ctx->textures_ps[i] = 0;
 #if defined(USE_DX10) || defined(USE_DX11)
 		//	TODO: DX10: Optimise: set all resources at once
 		ID3DShaderResourceView* pRes = 0;
 		//HW.pDevice->PSSetShaderResources(_last_ps, 1, &pRes);
 		SRVSManager.SetPSResource(i, pRes);
-#elif defined(USE_VK)
-        // Vulkan stub
 #else	//	USE_DX10
 		CHK_DX(HW.pDevice->SetTexture(i,NULL));
 #endif	//	USE_DX10
 		}
 	}
 	textures_ps_used = ps_used;
+#endif
 	// clear remaining stages (VS)
 	for (int i = _last_vs + 1; i < mtMaxVertexShaderTextures; i++)
 	{

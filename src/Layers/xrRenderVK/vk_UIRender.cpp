@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "vk_UIRender.h"
+#include "../xrRender/dxRenderDeviceRender.h"
 
 void cvkUIRender::CreateUIGeom()
 {
@@ -111,4 +112,18 @@ void cvkUIRender::FlushPrimitive()
 
     PrimitiveType = ptNone;
     m_PointType = pttNone;
+}
+
+bool cvkUIRender::GetTextureResolution(LPCSTR name, Fvector2& res)
+{
+    res.set(0.f, 0.f);
+    CResourceManager* resources = dxRenderDeviceRender::Instance().Resources;
+    if (!resources) return false;
+    CTexture* T = resources->_FindTexture(name);
+    if (!T || !T->flags.bLoaded) return false;
+    u32 w = T->get_Width();
+    u32 h = T->get_Height();
+    if (!w || !h) return false;
+    res.set(float(w), float(h));
+    return true;
 }

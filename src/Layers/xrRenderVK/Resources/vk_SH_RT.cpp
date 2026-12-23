@@ -27,7 +27,7 @@ CRT::~CRT()
     DEV->_DeleteRT(this);
 }
 
-void CRT::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount, bool useUAV)
+void CRT::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount, bool useUAV, bool mips)
 {
     if (pSurface) return;
 
@@ -277,7 +277,7 @@ void CRT::reset_end()
     create(*cName, dwWidth, dwHeight, fmt);
 }
 
-void resptrcode_crt::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount, bool useUAV)
+void resptrcode_crt::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount, bool useUAV, bool mips)
 {
-    _set(DEV->_CreateRT(Name, w, h, f, SampleCount, useUAV));
+    _set(DEV->_CreateRT(Name, w, h, f, SampleCount, useUAV, mips));
 }

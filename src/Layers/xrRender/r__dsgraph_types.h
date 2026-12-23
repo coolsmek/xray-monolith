@@ -115,8 +115,35 @@ namespace R_dsgraph
 	template<typename T, bool Reverse>
 	using mapDSGraphItemsMap = FixedMAP<T, DSGraphItem<T, Reverse>, render_allocator>;
 
+	struct alignas(16) RenderPacketSortKey
+	{
+		// Calculated key for sorting
+		u64 high; // State, GS, HS, DS
+		u64 low;  // VS, PS, Constants, Textures
+
+		bool operator<(const RenderPacketSortKey& other) const noexcept
+		{
+			if (high != other.high)
+				return high < other.high;
+			return low < other.low;
+		}
+
+		bool operator!=(const RenderPacketSortKey& other) const noexcept
+		{
+			return (high != other.high) || (low != other.low);
+		}
+
+		bool operator==(const RenderPacketSortKey& other) const noexcept
+		{
+			return (high == other.high) && (low == other.low);
+		}
+	};
+
 	struct RenderPacket
 	{
+		// Sorting key
+		RenderPacketSortKey sortKey;
+
 		// Visual data
 		DSGraphItem<u32, false> item;
 
@@ -140,31 +167,26 @@ namespace R_dsgraph
 		ps_type pPS;
         R_constant_table* pCS;
 		STextureList* pTextures;
-        
+
+#ifdef USE_VK
         // Geometry identity — used as final sort tiebreakers so all draws that
         // share a vertex/index buffer are submitted contiguously (one VB/IB bind
         // per run instead of ping-ponging). Restores DX11-parity batching.
         ID3DVertexBuffer* pVB;
         ID3DIndexBuffer*  pIB;
+#endif
 
         RenderPacket(const DSGraphItem<u32, false>& _item, const SPass& pass);
 
         bool operator<(const RenderPacket& other) const noexcept
         {
-            if (pState != other.pState) return pState < other.pState;
-#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
-            if (pGS != other.pGS) return pGS < other.pGS;
-#endif
-#if defined(USE_DX11) || defined(USE_VK)
-            if (pHS != other.pHS) return pHS < other.pHS;
-            if (pDS != other.pDS) return pDS < other.pDS;
-#endif
-            if (pVS != other.pVS) return pVS < other.pVS;
-            if (pPS != other.pPS) return pPS < other.pPS;
-            if (pCS != other.pCS) return pCS < other.pCS;
-            if (pTextures != other.pTextures) return pTextures < other.pTextures;
+#ifdef USE_VK
+            if (sortKey != other.sortKey) return sortKey < other.sortKey;
             if (pVB != other.pVB) return pVB < other.pVB;
             return pIB < other.pIB;
+#else
+            return sortKey < other.sortKey;
+#endif
         }
 	};
 

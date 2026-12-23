@@ -205,6 +205,8 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
 		ID3DState* pState = nullptr;
 		STextureList* pTextures = nullptr;
 
+        u64 high = 0;
+
         for (auto& packet : queue)
         {
 #if defined(USE_DX10) || defined(USE_DX11)
@@ -251,6 +253,7 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
                 RCache.set_DS(pDS);
             }
 #endif
+            }
 
             if (packet.pVS != pVS)
             {
@@ -1704,7 +1707,9 @@ void CDSGraphManager::r_dsgraph_render_ui_3d()
                 continue;
             }
             R_ASSERT(visual->skinning >= -1 && visual->skinning <= 4);
+#ifndef USE_VK
             RCache.set_Shader(RImplementation.Target->s_ui_icons[visual->skinning + 1]);
+#endif
             RCache.set_Textures(visual->shader->E[0]->passes[0]->T);
             RCache.set_xform_world(*item.pMatrix);
 #if RENDER == R_R4

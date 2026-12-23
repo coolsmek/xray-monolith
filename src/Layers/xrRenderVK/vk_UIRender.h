@@ -74,6 +74,8 @@ public:
             res.set(float(HW.m_vkSCExtent.width), float(HW.m_vkSCExtent.height));
     }
 
+    virtual bool GetTextureResolution(LPCSTR name, Fvector2& res);
+
     virtual LPCSTR UpdateShaderName(LPCSTR /*tex_name*/, LPCSTR sh_name) { return sh_name; }
 
     virtual void CacheSetXformWorld(const Fmatrix& M)
