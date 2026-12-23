@@ -1,4 +1,5 @@
 $ErrorActionPreference = "Stop"
+$repoRoot = $PSScriptRoot
 
 Write-Host "Locating MSBuild..."
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -8,9 +9,15 @@ if (-not (Test-Path $vswhere)) {
     Exit 1
 }
 
-$MSBuild = & $vswhere -latest -requires Microsoft.Component.MSBuild -find MSBuild\**\Bin\MSBuild.exe
+$MSBuild = & $vswhere -latest -requires Microsoft.Component.MSBuild -find MSBuild\**\Bin\MSBuild.exe | Select-Object -First 1
 if (-not $MSBuild) {
     Write-Host "Error: MSBuild.exe could not be found via vswhere." -ForegroundColor Red
+    Exit 1
+}
+
+$slnPath = Join-Path $repoRoot "src\engine-vs2026.sln"
+if (-not (Test-Path $slnPath)) {
+    Write-Host "Error: Solution file not found at $slnPath" -ForegroundColor Red
     Exit 1
 }
 
@@ -24,21 +31,29 @@ Write-Host ""
 
 # Run MSBuild and track if any errors occur
 $buildFailed = $false
+$prevEAP = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
 
-& $MSBuild src\engine-vs2022.sln /p:Configuration="DX11-AVX" /p:Platform=x64 /m /v:minimal 2>&1 | ForEach-Object {
-    $line = $_.ToString()
-    if ($line -match 'error\s[A-Z]\d+') {
-        Write-Host $line -ForegroundColor Red
-        $buildFailed = $true
-    } elseif ($line -match 'warning\s[A-Z]\d+') {
-        Write-Host $line -ForegroundColor Yellow
-    } else {
-        Write-Host $line
+try {
+    & $MSBuild $slnPath /p:Configuration="DX11-AVX" /p:Platform=x64 /m /v:minimal 2>&1 | ForEach-Object {
+        $line = $_.ToString()
+        if ($line -match '\berror\s+[A-Z]+\d+') {
+            Write-Host $line -ForegroundColor Red
+            $buildFailed = $true
+        } elseif ($line -match '\bwarning\s+[A-Z]+\d+') {
+            Write-Host $line -ForegroundColor Yellow
+        } else {
+            Write-Host $line
+        }
     }
+    $msbuildExit = $LASTEXITCODE
+}
+finally {
+    $ErrorActionPreference = $prevEAP
 }
 
 # Check if MSBuild failed or if our filter caught an error string
-if ($LASTEXITCODE -ne 0 -or $buildFailed) {
+if ($msbuildExit -ne 0 -or $buildFailed) {
     Write-Host ""
     Write-Host "----------------------------------------" -ForegroundColor Red
     Write-Host "BUILD FAILED" -ForegroundColor Red
@@ -52,8 +67,8 @@ else {
     Write-Host "----------------------------------------" -ForegroundColor Green
     Write-Host ""
 
-    $outputDir = "_build\_game\bin_dbg"
-    $sourceExe = "$outputDir\AnomalyDX11AVX.exe"
+    $outputDir = Join-Path $repoRoot "_build\_game\bin_dbg"
+    $sourceExe = Join-Path $outputDir "AnomalyDX11AVX.exe"
 
     Write-Host "Output exe:  $sourceExe"
 

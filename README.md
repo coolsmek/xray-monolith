@@ -1,18 +1,63 @@
 # STALKER ANOMALY - Vulkan 1.4 Renderer Development
-## Highly experimental development of a new Vulkan 1.4 render layer (xrRenderVK) into the xray-monolith engine.
-- Goal is to integrate the Vulkan renderer while maintaining previously established render layers (DX8, DX9, DX10, DX11) and overall engine architecture.
-- Goal is for AnomalyVKAVX.exe to have performance and rendering features equal to DX11-AVX. Using DX11-AVX as the reference - matching or exceed performance without significant engine or rendering feature changes.
-- Defaulting AVX for Vulkan Renderer executable.
-- Defaulting to xray-monolith MT engine variant.
-- Verified build and runtime on vanilla S.T.A.L.K.E.R. Anomaly 1.5.3 using `build_DX11AVX.ps1`, `build_VKAVX.ps1`, and `build_VK_AVX_DEBUG.ps1` (output to `_build` directory).
-- Includes new `gamedata_vk` for Vulkan specific gamedata modifications
-  - Use `combine_and_compress_gamedata_to_db.bat` to deploy `000_modded_exes_gamedata.db0` to compressor_output folder (includes merged in gamedata_vk and checks for merge conflicts)
+## Experimental Vulkan 1.4 render layer (`xrRenderVK`) for the `xray-monolith` engine.
+- Integrates the Vulkan renderer while preserving existing DirectX render layers (DX8, DX9, DX10, DX11) and overall engine architecture.
+- Targets rendering feature parity with `DX11-AVX` (`themrdemonized/xray-monolith`) while matching or exceeding performance in `AnomalyVKAVX.exe` (with optional Vulkan-only enhancements such as extended/stable sun shadow cascades and multithreaded shadow recording).
+- Defaults to AVX for the Vulkan renderer executable (`AnomalyVKAVX.exe`) and tracks the `themrdemonized/xray-monolith` `main` branch (MT by default since 12/19/2026).
+- Verified builds and runtime on vanilla S.T.A.L.K.E.R. Anomaly 1.5.3 using `build_DX11AVX.ps1`, `build_VKAVX.ps1`, and `build_VK_AVX_DEBUG.ps1` (outputs to `_build`).
+- Includes `gamedata_vk` for Vulkan-specific overrides and shaders (`shaders\vk\`, combined with upstream `gamedata`):
+  - Use `compress_gamedata_vk_to_db.bat` to package `gamedata_vk` into `compressor_output\000_modded_exes_gamedata.db0`.
 
 ### Build Prerequisites & Dependencies
 > [!IMPORTANT]
-> **Vulkan SDK Requirement:** Compiling the Vulkan renderer targets (`Vulkan-AVX`, `Vulkan-AVX-Debug`) requires the [LunarG Vulkan SDK](https://vulkan.lunarg.com/) installed on your machine with `VULKAN_SDK` (or `VK_SDK_PATH`) environment variable configured. This provides the Vulkan headers, `vulkan-1.lib`, and `shaderc_shared.dll`.
+> **Vulkan SDK Requirement:** Compiling the Vulkan renderer targets (`Vulkan-AVX`, `Vulkan-AVX-Debug`) requires the [LunarG Vulkan SDK](https://vulkan.lunarg.com/) installed with the `VULKAN_SDK` (or `VK_SDK_PATH`) environment variable configured. This provides the Vulkan headers, `vulkan-1.lib`, and `shaderc_shared.dll`.
 >
-> **General Build Dependencies:** All other MSBuild tools, toolchains, and Visual Studio 2022 C++ development prerequisites are identical to the original [themrdemonized/xray-monolith](https://github.com/themrdemonized/xray-monolith) repository.
+> **General Build Dependencies:** Visual Studio 2026 (`v145` C++ toolset, `src\engine-vs2026.sln`) and all other MSBuild tools and prerequisites match the upstream [themrdemonized/xray-monolith](https://github.com/themrdemonized/xray-monolith) repository.
+
+## Vulkan Debug and Release Build Parameters
+
+### Build Configurations
+- **Release (`Vulkan-AVX` / `build_VKAVX.ps1`)**: Builds `xrRenderVK` as `Release-AVX|x64` (`VK_ENABLE_TESTS` disabled). All performance, telemetry, and pass-isolation flags below work in Release builds.
+- **Debug / Verified (`Vulkan-AVX-Debug` / `build_VK_AVX_DEBUG.ps1`)**: Builds `xrRenderVK` as `VerifiedVK|x64` with `VK_ENABLE_TESTS` defined. Enables built-in Vulkan validation layer hookup, debug messenger callbacks, and verbose debug logging flags.
+
+### Validation Layers & Debug Logging
+| Parameter / Env Var | Scope | Description |
+| :--- | :--- | :--- |
+| `-vkdebug` | `VerifiedVK` (Debug) | Enables `VK_LAYER_KHRONOS_validation`, `VK_EXT_validation_features`, `VkDebugUtilsMessengerEXT`, immediate log flushing, and verbose device/backend/RT creation logs. |
+| `-vkdebug_resource_manager` | `VerifiedVK` (Debug) | Logs `CResourceManager::_CreateRT` lock, lookup, and allocation steps. |
+| `-vkdebug_texture_load` | `VerifiedVK` (Debug) | Logs Vulkan texture loading and upload steps. |
+| `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` | Release & Debug (Env Var) | Enables Khronos validation layers externally via the Vulkan loader before launching `AnomalyVKAVX.exe`. |
+
+### Performance & Telemetry Flags (Release & Debug)
+Pass these as command-line arguments to `AnomalyVKAVX.exe`:
+
+| Flag | Description |
+| :--- | :--- |
+| `-vk_frame_perf` | Logs per-frame swapchain acquire, record, submit, and present timings. |
+| `-vk_render_perf` | Logs per-pass timings (sun shadow traversal/MT/recording/cache, local light shadows, accumulation). |
+| `-vk_draw_perf` | Logs dsgraph queue and per-draw-call backend timings. |
+| `-vk_xfer_perf` | Logs staging/transfer queue upload timings. |
+| `-vk_pipe_stats` | Logs graphics pipeline cache hit/miss and creation statistics. |
+| `-vk_desc_stats` | Logs descriptor pool/set allocation and cache statistics. |
+| `-vk_dvb_stats` | Logs dynamic vertex/index stream buffer usage and ring-buffer wraps. |
+
+### Multithreading & Pass-Isolation Diagnostics (Release & Debug)
+| Flag | Description |
+| :--- | :--- |
+| `-vk_mt_diag` | Enables multithreaded secondary command-buffer diagnostics. |
+| `-vk_mt_record_off` | Disables multithreaded secondary command-buffer recording (forces single-threaded primary recording). |
+| `-vk_rp_diag` | Logs dynamic rendering / render-pass transition diagnostics. |
+| `-vk_trace_dyn` | Traces dynamic draw calls in the Vulkan backend. |
+| `-vk_no_particles` | Disables particle rendering for isolation testing. |
+| `-pb_no_smap` / `-pb_no_accum` / `-no_env` / `-skip_cs_geo` | Pass-bypass flags to disable shadow maps, light accumulation, sky/environment, or geometry passes when isolating visual bugs. |
+
+### Vulkan-Specific Console Variables (cvars)
+Configurable in the in-game console or `user.ltx`:
+- `r__vk_mt_shadow` (`0`/`1`): Enable/disable multithreaded secondary command-buffer recording for sun shadow passes.
+- `r2_sun_cascade_ext` (`0`/`1`), `r2_sun_cascade_far_size` (`100`–`1000`): Enable extended far sun shadow cascade and configure its range.
+- `r2_sun_cascade_stable` (`0`–`2`): Camera-angle-independent spherical/stable sun cascade bounds.
+- `r2_sun_cascade_cache` (`0`/`1`), `r2_sun_cascade_cache_from` (`-1`–`3`): Static sun shadow cascade caching and starting cascade index.
+- `r2_sun_cascade_min_caster_texels` (`0`–`16`), `r2_sun_cascade_cull_from` (`1`–`3`), `r2_sun_cascade_skip_tsh` (`0`/`1`), `r2_sun_cascade_skip_far_lods` (`0`/`1`), `r2_sun_cascade_z_scale_max` (`1`–`3`): Far-cascade caster culling and depth-range tuning.
+
 
 --------------------------------------------------------
 
