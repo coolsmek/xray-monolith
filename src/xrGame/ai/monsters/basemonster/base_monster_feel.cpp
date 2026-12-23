@@ -29,11 +29,12 @@
 void CBaseMonster::feel_sound_new(CObject* who, int eType, CSound_UserDataPtr user_data, const Fvector& Position,
                                   float power)
 {
+	PROF_EVENT("CBaseMonster::feel_sound_new", PROF_CAT(AI));
 	if (!g_Alive()) return;
 
 	// ignore my sounds
 	if (this == who) return;
-	PROF_EVENT("CBaseMonster::feel_sound_new");
+	PROF_EVENT("CBaseMonster::feel_sound_new", PROF_CAT(AI));
 
 	if (user_data)
 		user_data->accept(sound_user_data_visitor());
@@ -45,7 +46,7 @@ void CBaseMonster::feel_sound_new(CObject* who, int eType, CSound_UserDataPtr us
 	Fvector center;
 	Center(center);
 	float dist = center.distance_to(Position);
-	if (dist > db().m_max_hear_dist) return;
+	if (dist > max_hear_dist()) return;
 
 	// ignore sounds if not from enemies and not help sounds
 	CEntityAlive* entity = smart_cast<CEntityAlive*>(who);
@@ -65,7 +66,10 @@ void CBaseMonster::feel_sound_new(CObject* who, int eType, CSound_UserDataPtr us
 		HitMemory.add_hit(who, eSideFront);
 
 	// execute callback
-	sound_callback(who, eType, Position, power);
+	{
+		PROF_EVENT("Sound: monster hearing callback", PROF_CAT(AI));
+		sound_callback(who, eType, Position, power);
+	}
 
 	// register in sound memory
 	if (power >= db().m_fSoundThreshold)
@@ -114,7 +118,7 @@ void CBaseMonster::HitEntity(const CEntity* pEntity, float fDamage, float impuls
 
 		if (pEntityNC == Actor() && draw_hit_marks)
 		{
-			START_PROFILE("BaseMonster/Animation/HitEntity")
+			START_PROFILE("BaseMonster/Animation/HitEntity", PROF_CAT(UI))
 				;
 
 				StaticDrawableWrapper* s = CurrentGameUI()->AddCustomStatic("monster_claws", false);
@@ -136,6 +140,8 @@ void CBaseMonster::HitEntity(const CEntity* pEntity, float fDamage, float impuls
 
 			float time_to_lock = fDamage * MAX_LOCK_TIME;
 			clamp(time_to_lock, 0.f, MAX_LOCK_TIME);
+            // verdatim: damage stagger time factor
+            time_to_lock *= Actor()->DamageStaggerTimeFactor;
 			Actor()->lock_accel_for(int(time_to_lock * 1000));
 
 			//////////////////////////////////////////////////////////////////////////

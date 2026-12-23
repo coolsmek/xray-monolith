@@ -214,6 +214,7 @@ public:
 	virtual void g_PerformDrop();
 
 	virtual bool use_default_throw_force();
+	virtual float default_missile_throw_force(CMissile* missile);
 	virtual float missile_throw_force();
 
 	virtual bool unlimited_ammo();
@@ -492,6 +493,9 @@ public:
 
 	// demonized: lookout modifier
 	float m_fLookoutFactor = 1;
+
+    // verdatim: damage stagger time factor
+    float DamageStaggerTimeFactor = 1;
 
 public:
 	Fvector GetMovementSpeed() { return NET_SavedAccel; };

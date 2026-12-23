@@ -566,6 +566,56 @@ void CKinematics::LL_SetBonesVisible(u64 mask)
 	Visibility_Invalidate();
 }
 
+bool CKinematics::CopyBonesFrom(IKinematics* _from)
+{
+	CKinematics* from = smart_cast<CKinematics*>(_from);
+	if (!from || from == this)
+		return false;
+
+	// Calculate now, so that the renderer doesn't recalculate the bones this frame and overwrite the copy
+	CalculateBones_Invalidate();
+	CalculateBones(TRUE);
+
+	CBoneInstance& root = bone_instances[iRoot];
+	root.mTransform.identity();
+	root.mRenderTransform.mul_43(root.mTransform, (*bones)[iRoot]->m2b_transform);
+
+	auto copy_bone = [&](u16 dst_id, u16 src_id)
+	{
+		CBoneInstance& dst = bone_instances[dst_id];
+		const Fmatrix& pose = from->LL_GetTransform(src_id);
+
+		// Hidden bones stay collapsed, but keep the pose for when they are shown again
+		dst.mTransformHidden = pose;
+		if (LL_GetBoneVisible(dst_id))
+		{
+			dst.mTransform = pose;
+			dst.mRenderTransform = from->bone_instances[src_id].mRenderTransform;
+		}
+	};
+
+	if (LL_BoneCount() == from->LL_BoneCount())
+	{
+		for (u16 i = 0; i < LL_BoneCount(); ++i)
+			copy_bone(i, i);
+	}
+	else
+	{
+		for (const auto& [name, id] : *bone_map_N)
+		{
+			u16 src_id = from->LL_BoneID(name);
+			if (src_id != BI_NONE)
+				copy_bone(id, src_id);
+		}
+	}
+
+	// Bounds of the copied pose
+	vis.box = from->vis.box;
+	vis.sphere = from->vis.sphere;
+
+	return true;
+}
+
 void CKinematics::Visibility_Update()
 {
 	Update_Visibility = FALSE;
@@ -771,7 +821,7 @@ struct zero_wm_pred
 
 void CKinematics::CalculateWallmarks()
 {
-	PROF_EVENT("Calculate Wallmarks");
+	PROF_EVENT("Calculate Wallmarks", PROF_CAT(VFX));
 	xrCriticalSectionGuard guard(wallmarks_cs);
 	if (!wallmarks.empty() && (wm_frame != RDEVICE.dwFrame))
 	{
@@ -810,9 +860,10 @@ void CKinematics::CalculateWallmarks()
 	}
 }
 
-void CKinematics::RenderWallmark(intrusive_ptr<CSkeletonWallmark> wm, FVF::LIT* & V)
+// skins faces [first_face, first_face + faces) of the mark, three vertices each
+void CKinematics::RenderWallmark(intrusive_ptr<CSkeletonWallmark> wm, FVF::LIT* & V, u32 first_face, u32 faces)
 {
-	PROF_EVENT("CKinematics::RenderWallmark");
+	PROF_EVENT("CKinematics::RenderWallmark", PROF_CAT(VFX));
 	VERIFY(wm);
 	VERIFY(V);
 	VERIFY2(bones, "Invalid visual. Bones already released.");
@@ -821,7 +872,8 @@ void CKinematics::RenderWallmark(intrusive_ptr<CSkeletonWallmark> wm, FVF::LIT* 
 	if ((wm == 0) || (0 == bones) || (0 == bone_instances)) return;
 
 	// skin vertices
-	for (u32 f_idx = 0; f_idx < wm->m_Faces.size(); f_idx++)
+	const u32 last_face = _min(first_face + faces, u32(wm->m_Faces.size()));
+	for (u32 f_idx = first_face; f_idx < last_face; f_idx++)
 	{
 		CSkeletonWallmark::WMFace F = wm->m_Faces[f_idx];
 		float w = wm->TimeEnd() == -1.f ? 0.f : (RDEVICE.fTimeGlobal - wm->TimeStart()) / wm->TimeEnd();

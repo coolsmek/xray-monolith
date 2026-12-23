@@ -332,6 +332,7 @@ public:
 	float pick_distance();
 	IC float start_pick_distance() const;
 	bool fire_make_sense();
+	Fvector known_enemy_position(const CEntityAlive* enemy) const;
 
 	virtual LPCSTR Name() const;
 	virtual bool feel_touch_contact(CObject* O);
@@ -881,9 +882,13 @@ public:
 	IC void death_sound_enabled(bool value);
 	IC bool death_sound_enabled() const;
 
+	IC void movement_hold(bool value);
+	IC bool movement_hold() const;
+
 private:
 	bool m_take_items_enabled;
 	bool m_death_sound_enabled;
+	bool m_movement_hold;
 
 public:
 	smart_cover::cover const* get_current_smart_cover();

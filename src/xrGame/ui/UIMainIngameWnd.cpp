@@ -274,7 +274,7 @@ void CUIMainIngameWnd::Draw()
 	CActor* pActor = smart_cast<CActor*>(Level().CurrentViewEntity());
 
 	// show IO icon
-	bool IOActive = (FS.dwOpenCounter > 0);
+	bool IOActive = (FS.dwOpenCounter.exchange(0, std::memory_order_relaxed) > 0);
 	if (IOActive) UIStaticDiskIO_start_time = Device.fTimeGlobal;
 
 	if ((UIStaticDiskIO_start_time + 1.0f) < Device.fTimeGlobal) UIStaticDiskIO->Show(false);
@@ -284,7 +284,6 @@ void CUIMainIngameWnd::Draw()
 		UIStaticDiskIO->Show(true);
 		UIStaticDiskIO->SetTextureColor(color_rgba(255, 255, 255, alpha));
 	}
-	FS.dwOpenCounter = 0;
 
     if (!IsGameTypeSingle())
     {
@@ -314,7 +313,6 @@ void CUIMainIngameWnd::Draw()
 
 	RenderQuickInfos();
 }
-
 
 void CUIMainIngameWnd::SetMPChatLog(CUIWindow* pChat, CUIWindow* pLog)
 {
@@ -589,11 +587,12 @@ void CUIMainIngameWnd::UpdatePickUpItem()
 	shared_str sect_name = m_pPickUpItem->object().cNameSect();
 
 	//properties used by inventory menu
-	int m_iGridWidth = pSettings->r_u32(sect_name, "inv_grid_width");
-	int m_iGridHeight = pSettings->r_u32(sect_name, "inv_grid_height");
+	const Irect grid_rect = m_pPickUpItem->GetInvGridRect();
+	int m_iGridWidth = grid_rect.x2;
+	int m_iGridHeight = grid_rect.y2;
 
-	int m_iXPos = pSettings->r_u32(sect_name, "inv_grid_x");
-	int m_iYPos = pSettings->r_u32(sect_name, "inv_grid_y");
+	int m_iXPos = grid_rect.x1;
+	int m_iYPos = grid_rect.y1;
 
 	if (pSettings->line_exist(sect_name.c_str(), "icons_texture"))
 	{

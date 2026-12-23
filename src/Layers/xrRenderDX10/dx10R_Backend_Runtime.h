@@ -1,5 +1,3 @@
-#ifndef	dx10R_Backend_Runtime_included
-#define	dx10R_Backend_Runtime_included
 #pragma once
 
 #include "StateManager/dx10StateManager.h"
@@ -278,11 +276,74 @@ IC void CBackend::Compute(UINT ThreadGroupCountX, UINT ThreadGroupCountY, UINT T
 	constants.flush();
 	HW.pContext->Dispatch(ThreadGroupCountX,ThreadGroupCountY,ThreadGroupCountZ);
 }
+
+IC void CBackend::ComputeIndirect(ID3D11Buffer* args, UINT offset)
+{
+	stat.calls++;
+
+	SRVSManager.Apply();
+	StateManager.Apply();
+	//	State manager may alter constants
+	constants.flush();
+	HW.pContext->DispatchIndirect(args, offset);
+}
+#endif
+
+#ifdef USE_DX11
+IC void CBackend::RenderInstancedIndexed(D3DPRIMITIVETYPE T_, u32 baseV, u32 startV, u32 countV, u32 startI, u32 PC, u32 instanceCount, u32 startInstanceLocation)
+{
+	D3D_PRIMITIVE_TOPOLOGY Topology = TranslateTopology(T_);
+	u32	iIndexCount = GetIndexCount(T_, PC);
+
+	//!!! HACK !!!
+	if (hs != 0 || ds != 0)
+	{
+		R_ASSERT(Topology == D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		Topology = D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST;
+	}
+
+	stat.calls++;
+	stat.verts += countV;
+	stat.polys += PC;
+
+	{
+		PROF_EVENT("Instanced topology", PROF_CAT(Rendering));
+		ApplyPrimitieTopology(Topology);
+	}
+	{
+		PROF_EVENT("Instanced shader resources", PROF_CAT(Rendering));
+		SRVSManager.Apply();
+	}
+	{
+		PROF_EVENT("Instanced render targets", PROF_CAT(Rendering));
+		ApplyRTandZB();
+	}
+	{
+		PROF_EVENT("Instanced input layout", PROF_CAT(Rendering));
+		ApplyVertexLayout();
+	}
+	{
+		PROF_EVENT("Instanced render state", PROF_CAT(Rendering));
+		StateManager.Apply();
+	}
+	
+	// State manager may alter constants
+	{
+		PROF_EVENT("Instanced constant flush", PROF_CAT(Rendering));
+		constants.flush();
+	}
+
+	{
+		PROF_EVENT("DrawIndexedInstanced", PROF_CAT(Rendering));
+		HW.pContext->DrawIndexedInstanced(iIndexCount, instanceCount, startI, baseV, startInstanceLocation);
+	}
+
+	PGO(Msg("PGO:DIP:%dv/%df",countV,PC));
+}
 #endif
 
 IC void CBackend::Render(D3DPRIMITIVETYPE T, u32 baseV, u32 startV, u32 countV, u32 startI, u32 PC)
 {
-	PROF_EVENT("RCache.Render_ibvb");
 	//VERIFY(vs);
 	//HW.pDevice->VSSetShader(vs);
 	//HW.pDevice->GSSetShader(0);
@@ -332,7 +393,6 @@ IC void CBackend::Render(D3DPRIMITIVETYPE T, u32 baseV, u32 startV, u32 countV, 
 
 IC void CBackend::Render(D3DPRIMITIVETYPE T, u32 startV, u32 PC)
 {
-	PROF_EVENT("RCache.Render_vb");
 	//	TODO: DX10: Remove triangle fan usage from the engine
 	if (T == D3DPT_TRIANGLEFAN)
 		return;
@@ -459,7 +519,6 @@ ICF void CBackend::set_CullMode(u32 _mode)
 
 IC void CBackend::ApplyVertexLayout()
 {
-	PROF_EVENT("CBackend::ApplyVertexLayout");
 	VERIFY(vs);
 	VERIFY(decl);
 	VERIFY(m_pInputSignature);
@@ -527,12 +586,12 @@ IC bool CBackend::CBuffersNeedUpdate(ref_cbuffer buf1[MaxCBuffers], ref_cbuffer 
 
 IC void CBackend::set_Constants(R_constant_table* C)
 {
-	PROF_EVENT("CBackend::set_Constants");
 	// caching
 	if (ctable == C) return;
 	ctable = C;
 	xforms.unmap();
 	hemi.unmap();
+	bus_object.unmap();
 	tree.unmap();
 #ifdef USE_DX11
 	LOD.unmap		();
@@ -765,7 +824,6 @@ ICF void CBackend::ApplyRTandZB()
 
 IC void CBackend::get_ConstantDirect(shared_str& n, u32 DataSize, void** pVData, void** pGData, void** pPData)
 {
-	PROF_EVENT("CBackend::get_ConstantDirect");
 	R_constant* C = get_c(n);
 
 	if (C)
@@ -777,5 +835,3 @@ IC void CBackend::get_ConstantDirect(shared_str& n, u32 DataSize, void** pVData,
 		if (pPData) *pPData = 0;
 	}
 }
-
-#endif	//	dx10R_Backend_Runtime_included

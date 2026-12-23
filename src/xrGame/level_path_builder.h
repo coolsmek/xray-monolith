@@ -29,8 +29,8 @@ private:
 private:
 	enum
 	{
-		time_to_wait_after_fail_min = u32(1000),
-		time_to_wait_after_fail_max = u32(1500),
+		time_to_wait_after_fail_min = u32(1500),
+		time_to_wait_after_fail_max = u32(2500),
 	};
 
 public:
@@ -112,7 +112,7 @@ public:
 
 	void __stdcall process()
 	{
-		PROF_EVENT("CLevelPathBuilder::process");
+		PROF_EVENT("CLevelPathBuilder::process", PROF_CAT(Navigation));
 		// demonized: disable the check since we already do it in register_to_process
 		/*if (Device.dwTimeGlobal < m_next_retry_time)
 			return;*/

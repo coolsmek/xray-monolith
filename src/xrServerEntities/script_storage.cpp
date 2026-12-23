@@ -397,6 +397,8 @@ void CScriptStorage::reinit()
 #else
 	m_virtual_machine = luaL_newstate();
 #endif //-USE_GSC_MEM_ALLOC
+	if (m_virtual_machine)
+		luaJIT_gc_udhint(m_virtual_machine); // GC userdata walk hints go to the game state
 
 	if (!m_virtual_machine)
 	{
@@ -1123,6 +1125,22 @@ bool CScriptStorage::namespace_loaded(LPCSTR N, bool remove_from_stack)
 bool CScriptStorage::object(LPCSTR identifier, int type)
 {
 	int start = lua_gettop(lua());
+
+   	// Direct lookup instead of iterating the whole table
+   	if (lua_istable(lua(), -1))
+   	{
+   		lua_pushstring(lua(), identifier);
+   		lua_rawget(lua(), -2);
+        if (type != LUA_TNIL && lua_type(lua(), -1) == type)
+        {
+            lua_pop(lua(), 2);
+            VERIFY(lua_gettop(lua()) == start - 1);
+            return true;
+        }
+        lua_pop(lua(), 1);
+   	}    
+
+    //Original behavior
 	lua_pushnil(lua());
 	while (lua_next(lua(), -2))
 	{

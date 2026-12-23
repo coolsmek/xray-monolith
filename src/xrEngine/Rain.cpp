@@ -179,7 +179,7 @@ void CEffect_Rain::RenewItem(Item& dest, float height, BOOL bHit)
 
 void CEffect_Rain::OnFrame()
 {
-	PROF_EVENT("CEffect_Rain::OnFrame");
+	PROF_EVENT("CEffect_Rain::OnFrame", PROF_CAT(VFX));
 #ifndef _EDITOR
 	if (!g_pGameLevel) return;
 #endif
@@ -194,7 +194,7 @@ void CEffect_Rain::OnFrame()
 	clamp(wind_velocity, 0.0f, 1.0f);
 	
 	wind_velocity *= (rain_density > 0.0f ? 1.0f : 0.0f); // Only when raining
-
+    
 	// 50% of the volume is by rain_density and 50% wind_velocity;
 	float factor = rain_density * 0.5f + wind_velocity * 0.5f;
 	static float hemi_factor = 0.f;
@@ -223,9 +223,16 @@ void CEffect_Rain::OnFrame()
 	case stIdle:
 		if (factor < EPS_L) return;
 		state = stWorking;
-		snd_Ambient.play(0, sm_Looped);
-		snd_Ambient.set_position(Fvector().set(0, 0, 0));
-		snd_Ambient.set_range(source_offset, source_offset * 2.f);
+		// Rain-loop hook, mirrors COnBeforePlayHudSound: veto (0) or attenuate, sampled once at onset.
+		rain_volume_mult = g_pGamePersistent
+			? g_pGamePersistent->OnRainSound(snd_Ambient._handle() ? snd_Ambient._handle()->file_name() : "")
+			: 1.0f;
+		if (rain_volume_mult > EPS_S)
+		{
+			snd_Ambient.play(0, sm_Looped);
+			snd_Ambient.set_position(Fvector().set(0, 0, 0));
+			snd_Ambient.set_range(source_offset, source_offset * 2.f);
+		}
 		break;
 	case stWorking:
 		if (factor < EPS_L)
@@ -246,7 +253,7 @@ void CEffect_Rain::OnFrame()
 		// snd_Ambient.set_position(sndP);
 		rain_volume = factor * hemi_factor;
 		clamp(rain_volume, .1f, 1.f);
-		snd_Ambient.set_volume(rain_volume);
+		snd_Ambient.set_volume(rain_volume * rain_volume_mult);
 	}
 }
 
@@ -255,7 +262,7 @@ extern float r_rain_exp;
 extern float r_rain_k;
 void CEffect_Rain::UpdateItems()
 {
-	PROF_EVENT("CEffect_Rain::UpdateItems");
+	PROF_EVENT("CEffect_Rain::UpdateItems", PROF_CAT(VFX));
 	xrCriticalSectionGuard guard(&rainCS);
 
 	float factor = g_pGamePersistent->Environment().CurrentEnv->rain_density;
@@ -273,9 +280,12 @@ void CEffect_Rain::UpdateItems()
 	float b_radius_wrap_sqr = _sqr((rain_radius * 1.5f));
 
 	// SSS Rain shader is available
-#if defined(USE_DX11)
-	if (RImplementation.o.ssfx_rain)
+#if (RENDER==R_R4)
+    if (g_pGamePersistent->ssfx_rain)
 	{
+        extern Fvector4 ps_ssfx_rain_1;
+        extern Fvector4 ps_ssfx_rain_drops_setup;
+        
 		_drop_speed = ps_ssfx_rain_1.z;
 		rain_max_particles = ps_ssfx_rain_drops_setup.x;
 		rain_radius = ps_ssfx_rain_drops_setup.y;
@@ -283,7 +293,7 @@ void CEffect_Rain::UpdateItems()
 #endif
 
 	u32 desired_items = iFloor(0.01f * (1.f + factor * r_rain_k) * float(rain_max_particles));
-
+    
 	// Shrink immediately when density goes down, so visual density follows weather in real time.
 	if (items.size() > desired_items)
 		items.resize(desired_items);
@@ -295,6 +305,9 @@ void CEffect_Rain::UpdateItems()
 		Born(items.emplace_back(), rain_radius, _drop_speed);
 	}
 	current_items.store(desired_items, std::memory_order_relaxed);
+
+    if (items.size() > desired_items) // In case of a lower rain_max_particles
+        items.resize(desired_items);
 
 	// build source plane
 	Fplane src_plane;
@@ -375,7 +388,7 @@ void CEffect_Rain::UpdateItems()
 
 void CEffect_Rain::Render()
 {
-	PROF_EVENT("CEffect_Rain::Render");
+	PROF_EVENT("CEffect_Rain::Render", PROF_CAT(VFX));
 #ifndef _EDITOR
 	if (!g_pGameLevel) return;
 #endif

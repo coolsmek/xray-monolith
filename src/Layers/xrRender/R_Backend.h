@@ -15,6 +15,7 @@
 #include "r_backend_xform.h"
 #include "r_backend_hemi.h"
 #include "r_backend_tree.h"
+#include "../../xrEngine/shader_bus.h"
 
 #ifdef USE_DX11
 #	include "..\xrRenderPC_R4\r_backend_lod.h"
@@ -62,6 +63,36 @@ struct R_statistics
 struct VkRecordContext;
 #endif
 
+// shader bus obj_ lanes of the current constant table, written per draw from the drawn object
+class ECORE_API R_bus_object
+{
+	R_constant* c[ShaderBus::max_object_lanes];
+	ShaderBus::lane* lanes[ShaderBus::max_object_lanes];
+	u32 count;
+	bool object_applied;
+	IRenderable* drawn;
+
+	void write_object(IRenderable* O);
+	void write_defaults();
+
+public:
+	// true while a mask target is bound, so a particle drawn into it keeps its smoothing as the colour draw left it
+	bool redraw;
+
+	R_bus_object() : drawn(nullptr), redraw(false) { unmap(); }
+	void unmap()
+	{
+		count = 0;
+		object_applied = false;
+	}
+	// writes the lane's value and keeps the constant for the draws of this table
+	void map(R_constant* C, ShaderBus::lane* l);
+	ICF void apply(IRenderable* O) { drawn = O; if (count) write_object(O); }
+	// the object of the draw in flight, for draws that read its values themselves
+	IRenderable* object() const { return drawn; }
+	ICF void apply_static() { if (count) write_defaults(); }
+};
+
 #pragma warning(push)
 #pragma warning(disable:4324)
 class ECORE_API CBackend
@@ -90,13 +121,13 @@ public:
 	enum MaxTextures
 	{
 		//	Actually these values are 128
-		mtMaxPixelShaderTextures = 16,
+		mtMaxPixelShaderTextures = 128,
 		mtMaxVertexShaderTextures = 4,
 		mtMaxGeometryShaderTextures = 16,
 #	if defined(USE_DX11) || defined(USE_VK)
 		mtMaxHullShaderTextures = 16,
 		mtMaxDomainShaderTextures = 16,
-		mtMaxComputeShaderTextures = 16,
+		mtMaxComputeShaderTextures = 128,
 #	endif
 	};
 
@@ -122,6 +153,7 @@ public:
 	ID3DIndexBuffer* CuboidIB;
 	R_xforms xforms;
 	R_hemi hemi;
+	R_bus_object bus_object;
 	R_tree tree;
 #ifdef USE_DX11
 	R_LOD LOD;
@@ -249,6 +281,7 @@ private:
 
 	// Lists-expanded
 	CTexture* textures_ps [mtMaxPixelShaderTextures]; // stages
+	u32 textures_ps_used; // pixel stages from here up are empty
 	//CTexture*						textures_vs	[5	];	// dmap + 4 vs
 	CTexture* textures_vs [mtMaxVertexShaderTextures]; // 4 vs
 #if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
@@ -257,6 +290,7 @@ private:
 	CTexture* textures_hs [mtMaxHullShaderTextures]; // 4 vs
 	CTexture* textures_ds [mtMaxDomainShaderTextures]; // 4 vs
 	CTexture* textures_cs [mtMaxComputeShaderTextures]; // 4 vs
+	u32 textures_cs_used; // compute stages from here up are empty
 #	endif
 #endif	//	USE_DX10 || USE_VK
 #ifdef _EDITOR
@@ -346,6 +380,14 @@ public:
 	//Went from T -> _T
 	void set_Textures(STextureList* _T);
 	IC void set_Textures(ref_texture_list& _T) { set_Textures(&*_T); }
+    #if defined(USE_DX10) || defined(USE_DX11)
+        // drops a texture from every stage it is bound to before a copy writes it
+        void unbind_texture(CTexture* t);
+    #endif
+    #ifdef USE_DX11
+        // unbinds every compute shader view through the cache
+        void clear_cs_resources();
+    #endif
 
 #ifdef _EDITOR
 	IC	void						set_Matrices		(SMatrixList* M);
@@ -474,9 +516,11 @@ public:
 	{
 		if (_C) constants.seta(_C, e, x, y, z, w);
 	}
+    // Went from C -> _C
 #if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	ICF void set_c(R_constant* _C, float A) { if (_C) constants.set(_C, A); }
 	ICF void set_c(R_constant* _C, int A) { if (_C) constants.set(_C, A); }
+    ICF void set_c_bytes(R_constant* C, const void* data, u32 bytes) { if (C) constants.set_bytes(C, data, bytes); }
 #endif	//	USE_DX10
 
 
@@ -517,8 +561,10 @@ public:
 	ICF void Render(D3DPRIMITIVETYPE T, u32 baseV, u32 startV, u32 countV, u32 startI, u32 PC);
 	ICF void Render(D3DPRIMITIVETYPE T, u32 startV, u32 PC);
 
-#if defined(USE_DX11) || defined(USE_VK)
+#ifdef USE_DX11 || defined(USE_VK)
+    ICF void RenderInstancedIndexed(D3DPRIMITIVETYPE T, u32 baseV, u32 startV, u32 countV, u32 startI, u32 PC, u32 instanceCount, u32 startInstanceLocation);
 	ICF void Compute(UINT ThreadGroupCountX, UINT ThreadGroupCountY, UINT ThreadGroupCountZ);
+	ICF void ComputeIndirect(ID3D11Buffer* args, UINT offset);
 #endif
 
 	// Device create / destroy / frame signaling

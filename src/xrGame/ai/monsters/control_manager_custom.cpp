@@ -9,6 +9,8 @@
 #include "../../level.h"
 #include "control_animation_base.h"
 #include "control_critical_wound.h"
+#include "pch_script.h"
+#include "../../script_game_object.h"
 
 
 CControlManagerCustom::CControlManagerCustom()
@@ -149,9 +151,21 @@ void CControlManagerCustom::on_event(ControlCom::EEventType type, ControlCom::IE
 		break;
 	case ControlCom::eventRotationJumpEnd: m_man->release(this, ControlCom::eControlRotationJump);
 		break;
-	case ControlCom::eventMeleeJumpEnd: m_man->release(this, ControlCom::eControlMeleeJump);
+	case ControlCom::eventMeleeJumpEnd:
+		m_man->release(this, ControlCom::eControlMeleeJump);
+		{
+			::luabind::functor<void> funct;
+			if (ai().script_engine().functor("_G.CMonsterOnMeleeJumpEnd", funct))
+				funct(m_object->lua_game_object());
+		}
 		break;
-	case ControlCom::eventRunAttackEnd: m_man->release(this, ControlCom::eControlRunAttack);
+	case ControlCom::eventRunAttackEnd:
+		m_man->release(this, ControlCom::eControlRunAttack);
+		{
+			::luabind::functor<void> funct;
+			if (ai().script_engine().functor("_G.CMonsterOnRunAttackEnd", funct))
+				funct(m_object->lua_game_object());
+		}
 		break;
 	case ControlCom::eventThreatenEnd: m_man->release(this, ControlCom::eControlThreaten);
 		break;
@@ -449,6 +463,109 @@ void CControlManagerCustom::script_jump(const Fvector& position, float factor)
 	m_man->activate(ControlCom::eControlJump);
 }
 
+bool CControlManagerCustom::script_try_jump(const Fvector& position, float factor, bool skip_prepare)
+{
+	if (!m_jump) return false;
+	// defer to a scheme owner (mob_capture / logic)
+	if (m_object->GetScriptControl()) return false;
+	// no monster-side gate: it is FSM pacing (chimera m_allow_jump), skipped by CChimera::jump -> script_jump too
+	if (!m_man->check_start_conditions(ControlCom::eControlJump)) return false;
+
+	m_man->capture(this, ControlCom::eControlJump);
+
+	SControlJumpData* ctrl_data = (SControlJumpData *)m_man->data(this, ControlCom::eControlJump);
+	if (!ctrl_data)
+	{
+		m_man->release(this, ControlCom::eControlJump);
+		return false;
+	}
+
+	ctrl_data->target_object = 0;
+	ctrl_data->target_position = position;
+	ctrl_data->force_factor = factor;
+	// the flag persists on the shared control data, so write both states, never only the set
+	ctrl_data->flags.set(SControlJumpData::ePrepareSkip, skip_prepare);
+
+	// hit_test needs a target_object; eUseTargetPosition keeps the flight on the commanded point
+	CEntityAlive* enemy = const_cast<CEntityAlive*>(m_object->EnemyMan.get_enemy());
+	if (enemy)
+	{
+		ctrl_data->target_object = enemy;
+		ctrl_data->flags.or(SControlJumpData::eUseTargetPosition);
+	}
+
+	// can_jump after ePrepareSkip is set (its trace reads the flag); the aggressive mode is the species' call, as in jump_if_possible.
+	// A species whose jump band never loaded (the bloodsucker registers the ability after the manager's load) has no band to refuse on.
+	bool const aggressive_jump = enemy ? m_object->can_use_agressive_jump(enemy) : false;
+	if (m_jump->is_config_loaded() && !m_jump->can_jump(position, aggressive_jump))
+	{
+		m_man->release(this, ControlCom::eControlJump);
+		return false;
+	}
+
+	m_man->activate(ControlCom::eControlJump);
+	return true;
+}
+
+bool CControlManagerCustom::script_try_rotation_jump()
+{
+	if (!m_rotation_jump) return false;
+	if (m_object->GetScriptControl()) return false;
+	if (m_rot_jump_data.empty()) return false;
+	if (!m_man->check_start_conditions(ControlCom::eControlRotationJump)) return false;
+	if (!m_object->check_start_conditions(ControlCom::eControlRotationJump)) return false;
+
+	m_man->capture(this, ControlCom::eControlRotationJump);
+
+	SControlRotationJumpData* ctrl_data = (SControlRotationJumpData *)m_man->data(
+		this, ControlCom::eControlRotationJump);
+	if (!ctrl_data)
+	{
+		m_man->release(this, ControlCom::eControlRotationJump);
+		return false;
+	}
+
+	(*ctrl_data) = m_rot_jump_data[Random.randI(m_rot_jump_data.size())];
+
+	m_man->activate(ControlCom::eControlRotationJump);
+	return true;
+}
+
+bool CControlManagerCustom::script_try_run_attack()
+{
+	if (!m_run_attack) return false;
+	if (m_object->GetScriptControl()) return false;
+	if (!m_man->check_start_conditions(ControlCom::eControlRunAttack)) return false;
+	if (!m_object->check_start_conditions(ControlCom::eControlRunAttack)) return false;
+
+	m_man->capture(this, ControlCom::eControlRunAttack);
+	m_man->activate(ControlCom::eControlRunAttack);
+	return true;
+}
+
+bool CControlManagerCustom::script_try_threaten()
+{
+	if (!m_threaten) return false;
+	if (m_object->GetScriptControl()) return false;
+	if (!m_threaten_anim) return false;
+	if (!m_man->check_start_conditions(ControlCom::eControlThreaten)) return false;
+	if (!m_object->check_start_conditions(ControlCom::eControlThreaten)) return false;
+
+	m_man->capture(this, ControlCom::eControlThreaten);
+
+	SControlThreatenData* ctrl_data = (SControlThreatenData *)m_man->data(this, ControlCom::eControlThreaten);
+	if (!ctrl_data)
+	{
+		m_man->release(this, ControlCom::eControlThreaten);
+		return false;
+	}
+	ctrl_data->animation = m_threaten_anim;
+	ctrl_data->time = m_threaten_time;
+
+	m_man->activate(ControlCom::eControlThreaten);
+	return true;
+}
+
 //////////////////////////////////////////////////////////////////////////
 // Services
 //////////////////////////////////////////////////////////////////////////
@@ -641,6 +758,8 @@ void CControlManagerCustom::add_melee_jump_data(LPCSTR left, LPCSTR right)
 
 void CControlManagerCustom::check_melee_jump()
 {
+	// no strike motions supplied: the component stays inert (activate divides by the motion time)
+	if (!m_melee_jump_data.anim_ls || !m_melee_jump_data.anim_rs) return;
 	if (!m_man->check_start_conditions(ControlCom::eControlMeleeJump)) return;
 	if (!m_object->check_start_conditions(ControlCom::eControlMeleeJump)) return;
 

@@ -42,6 +42,11 @@ private:
 	IReader* m_file;
 	IReader* m_chunk;
 	CGameGraph* m_game_graph;
+	void* m_graph_buffer;
+	xr_vector<u16> m_legacy_vertices;
+	xr_vector<u16> m_legacy_spawn_ids;
+	// templates added by spawn overlays (fragments, packs, ltx) hold this spawn id and every later one
+	ALife::_SPAWN_ID m_first_added_spawn_id;
 
 protected:
 	void save_updates(IWriter& stream);
@@ -68,6 +73,11 @@ public:
 	virtual ~CALifeSpawnRegistry();
 	virtual void load(IReader& file_stream, xrGUID* save_guid = 0);
 	virtual void save(IWriter& memory_stream);
+	// Writes the assembled registry (overlays and level packs applied) in the all.spawn layout.
+	void save_spawn(IWriter& stream);
+	// Translates the graph and spawn ids of objects loaded from a save made with a pack's own all.spawn; no-op
+	// for any other save. Call before the objects are registered.
+	void remap_legacy(const ALife::D_OBJECT_P_MAP& objects);
 	void load(IReader& file_stream, LPCSTR game_name);
 	void load(LPCSTR spawn_name);
 	void fill_new_spawns(xr_vector<ALife::_SPAWN_ID>& spawns, ALife::_TIME_ID game_time,
@@ -75,7 +85,9 @@ public:
 	IC const CALifeSpawnHeader& header() const;
 	IC const SPAWN_GRAPH& spawns() const;
 	IC void assign_artefact_position(CSE_ALifeAnomalousZone* anomaly, CSE_ALifeDynamicObject* object) const;
-	IC const ALife::_SPAWN_ID& spawn_id(const ALife::_SPAWN_STORY_ID& spawn_story_id) const;
+	// _SPAWN_ID(-1) when no template carries the story id
+	IC ALife::_SPAWN_ID spawn_id(const ALife::_SPAWN_STORY_ID& spawn_story_id) const;
+	bool added_spawn(const ALife::_SPAWN_ID& spawn_id) const { return spawn_id >= m_first_added_spawn_id; }
 	shared_str const& get_spawn_name() const { return m_spawn_name; }
 	IReader* get_spawn_file() const { return m_file; }
 };

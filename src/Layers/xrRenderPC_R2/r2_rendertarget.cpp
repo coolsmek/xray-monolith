@@ -685,6 +685,15 @@ CRenderTarget::CRenderTarget()
 
 	// Menu
 	s_menu.create("distort");
+
+	const s32 saved_skinning = Engine.External.GetSkinningMode();
+	for (s32 skinning = -1; skinning <= 4; ++skinning)
+	{
+		Engine.External.SetSkinningMode(skinning);
+		s_ui_icons[skinning + 1].create("ui_icons");
+	}
+	Engine.External.SetSkinningMode(saved_skinning);
+
 	g_menu.create(FVF::F_TL, RCache.Vertex.Buffer(), RCache.QuadIB);
 
 	//	Igor: TMP
@@ -703,6 +712,7 @@ CRenderTarget::CRenderTarget()
 
 CRenderTarget::~CRenderTarget()
 {
+	dx9_release_reset_resource(ui_icons_depth, "UI icons depth surface");
 	_RELEASE(pFB);
 
 	// Textures
@@ -734,11 +744,11 @@ CRenderTarget::~CRenderTarget()
 	t_envmap_0.destroy();
 	t_envmap_1.destroy();
 
-	_RELEASE(rt_smap_ZB);
+	dx9_release_reset_resource(rt_smap_ZB, "software shadow depth surface");
 
-	_RELEASE(rt_blur_2_zb);
-	_RELEASE(rt_blur_4_zb);
-	_RELEASE(rt_blur_8_zb);
+	dx9_release_reset_resource(rt_blur_2_zb, "blur 2 depth surface");
+	dx9_release_reset_resource(rt_blur_4_zb, "blur 4 depth surface");
+	dx9_release_reset_resource(rt_blur_8_zb, "blur 8 depth surface");
 
 	// Jitter
 	for (int it = 0; it < TEX_jitter_count; it++)

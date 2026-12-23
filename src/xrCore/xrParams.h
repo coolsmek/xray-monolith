@@ -39,6 +39,8 @@ enum class ECoreParams : u8
 
 	// API
 	renderdoc,
+	rdoc_refall,
+	rdoc_cmdlists,
 
 	// Anomaly
 	no_dialog_header,
@@ -101,6 +103,8 @@ enum class ECoreParams : u8
     volumetric1,
     volumetric2,
     volumetric4,
+
+	no_cpu_affinity,
 };
 
 namespace xrParams {

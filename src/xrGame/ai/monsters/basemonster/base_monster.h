@@ -274,6 +274,11 @@ public:
 	void set_force_anti_aim(bool force_anti_aim) { m_force_anti_aim = force_anti_aim; }
 	bool get_force_anti_aim() const { return m_force_anti_aim; }
 
+	// per-instance hearing cap over the species max_hear_dist; < 0 = species value. Not serialized.
+	void set_max_hear_dist(float dist) { m_max_hear_dist_override = dist; }
+	void restore_max_hear_dist() { m_max_hear_dist_override = -1.f; }
+	float max_hear_dist() { return (m_max_hear_dist_override >= 0.f) ? m_max_hear_dist_override : db().m_max_hear_dist; }
+
 	// --------------------------------------------------------------------------------------
 	// Monster Settings 
 	ref_smem<SMonsterSettings> m_base_settings;
@@ -283,7 +288,7 @@ public:
 	void settings_load(LPCSTR section);
 	void settings_overrides();
 
-	SMonsterSettings& db() { return *(*m_current_settings); }
+	const SMonsterSettings& db() const { return *(*m_current_settings); }
 	// --------------------------------------------------------------------------------------
 
 	CCharacterPhysicsSupport* m_pPhysics_support;
@@ -347,6 +352,7 @@ public:
 private:
 	CAnomalyDetector* m_anomaly_detector;
 	bool m_force_anti_aim;
+	float m_max_hear_dist_override;
 
 public:
 	CAnomalyDetector& anomaly_detector() { return (*m_anomaly_detector); }
@@ -403,6 +409,15 @@ public:
 
 
 	void set_aggressive(bool val = true) { m_bAggressive = val; }
+
+	// rear-strike facing threshold (radians): the melee spin-strike fires when the enemy sits
+	// beyond this angle off the front. 2.8798 = the GSC 165 deg default (a ~30 deg dead-rear wedge)
+	float m_melee_face_eps = 2.8798f;
+	float get_melee_face_eps() const { return m_melee_face_eps; }
+	void set_melee_face_eps(float eps_rad)
+	{
+		if (eps_rad > 0.f) m_melee_face_eps = eps_rad;
+	}
 
 	//---------------------------------------------------------------------------------------
 
@@ -526,6 +541,16 @@ public:
 	bool is_jumping();
 	virtual bool can_be_seen() const { return true; }
 
+	// ask Lua for a proposed combat state; u32(-1) = no subscriber or no proposal.
+	// Memoized per frame so nested selectors (state manager + attack tree) share one Lua call.
+	u32 script_combat_substate();
+
+private:
+	u32 m_script_substate_frame = u32(-1);
+	u32 m_script_substate_cache = u32(-1);
+
+public:
+
 #ifdef DEBUG
 	bool							is_paused		() const;
 #endif
@@ -580,6 +605,25 @@ public:
 	float get_attack_on_move_prepare_radius();
 	float get_attack_on_move_prepare_time();
 
+	// geometry only, the enabled switch stays config-owned; negative argument keeps the current value
+	void set_attack_on_move_params(float max_go_close_time, float far_radius, float prepare_radius,
+	                               float prepare_time, float attack_radius, float update_side_period,
+	                               float prediction_factor)
+	{
+		if (max_go_close_time >= 0.f) m_attack_on_move_params.max_go_close_time = max_go_close_time;
+		if (far_radius >= 0.f) m_attack_on_move_params.far_radius = far_radius;
+		if (prepare_radius >= 0.f) m_attack_on_move_params.prepare_radius = prepare_radius;
+		if (prepare_time >= 0.f) m_attack_on_move_params.prepare_time = prepare_time;
+		if (attack_radius >= 0.f) m_attack_on_move_params.attack_radius = attack_radius;
+		if (update_side_period >= 0.f) m_attack_on_move_params.update_side_period = update_side_period;
+		if (prediction_factor >= 0.f) m_attack_on_move_params.prediction_factor = prediction_factor;
+	}
+
+	// script-set multiplier on the base-path heading speed (CControlDirectionBase::update_frame); 1 = vanilla, <= 0 keeps the current value
+	float m_turn_speed_factor = 1.f;
+	float get_turn_speed_factor() const { return m_turn_speed_factor; }
+	void set_turn_speed_factor(float v) { if (v > 0.f) m_turn_speed_factor = v; }
+
 	bool enemy_accessible();
 	bool at_home();
 
@@ -597,6 +641,8 @@ public:
 	float get_psy_influence();
 	float get_radiation_influence();
 	float get_fire_influence();
+	// aura_name: psy / radiation / fire / base; false on an unknown name
+	bool set_aura_params(LPCSTR aura_name, float linear, float quadratic, float max_power, float max_distance);
 	void play_detector_sound();
 
 private:

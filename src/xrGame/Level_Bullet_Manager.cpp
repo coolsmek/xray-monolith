@@ -247,6 +247,7 @@ void CBulletManager::PlayWhineSound(SBullet* bullet, CObject* object, const Fvec
 
 void CBulletManager::Clear()
 {
+	xrCriticalSectionGuard guard(&m_Lock);
 	m_Bullets.clear();
 	m_Events.clear();
 }
@@ -267,10 +268,6 @@ void CBulletManager::AddBullet(const Fvector& position,
                                bool AimBullet,
                                int iShotNum)
 {
-#ifdef DEBUG
-	VERIFY(m_thread_id == GetCurrentThreadId());
-#endif
-
 	VERIFY(u16(-1)!=cartridge.bullet_material_idx);
 	//	u32 CurID					= Level().CurrentControlEntity()->ID();
 	//	u32 OwnerID					= sender_id;
@@ -315,10 +312,11 @@ void CBulletManager::AddBullet(const Fvector& position,
 
 void CBulletManager::UpdateWorkload()
 {
-	PROF_EVENT("CBulletManager::UpdateWorkload");
+	PROF_EVENT("CBulletManager::UpdateWorkload", PROF_CAT(Physics));
 	//	VERIFY						( m_thread_id == GetCurrentThreadId() );
 
 	xrCriticalSectionGuard guard(&m_Lock);
+	PROF_TAG("bullets", m_Bullets.size());
 	rq_storage.r_clear();
 
 	u32 const time_delta = Device.dwTimeDelta;
@@ -1115,7 +1113,7 @@ float SqrDistancePointToSegment(const Fvector& pt, const Fvector& orig, const Fv
 BOOL g_render_short_tracers = 1;
 void CBulletManager::Render()
 {
-	PROF_EVENT("CBulletManager::Render");
+	PROF_EVENT("CBulletManager::Render", PROF_CAT(Rendering));
 #ifdef DEBUG
 	if (g_bDrawBulletHit && !m_bullet_points.empty()) {
 		VERIFY							(!(m_bullet_points.size() % 2));
@@ -1240,7 +1238,7 @@ void __stdcall CBulletManager::net_Relcase(CObject* object)
 
 void CBulletManager::CommitEvents() // @ the start of frame
 {
-	PROF_EVENT("CBulletManager::CommitEvents");
+	PROF_EVENT("CBulletManager::CommitEvents", PROF_CAT(Physics));
 	if (m_Events.size() > 1000)
 		Msg("! too many bullets during single frame: %d", m_Events.size());
 

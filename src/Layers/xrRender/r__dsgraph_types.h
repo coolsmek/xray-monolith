@@ -78,11 +78,13 @@ namespace R_dsgraph
 		Fmatrix* pMatrix = nullptr;
 		ShaderElement* pSE = nullptr;
 		bool b_hud_mode = false;
+		float fov = 0.f;
+		u32 bus_tag = 0;
 
         DSGraphItem(T key, float _ssa, IRenderable* obj, dxRender_Visual* vis,
-            Fmatrix* mat, ShaderElement* se, bool hud)
+            Fmatrix* mat, ShaderElement* se, bool hud, float custom_fov = 0.f, u32 tag = 0)
             : sortKey(key), ssa(_ssa), pObject(obj), pVisual(vis),
-            pMatrix(mat), pSE(se), b_hud_mode(hud) {
+            pMatrix(mat), pSE(se), b_hud_mode(hud), fov(custom_fov), bus_tag(tag) {
         }
 
         bool operator<(const DSGraphItem& other) const noexcept
@@ -187,6 +189,16 @@ namespace R_dsgraph
 		RenderQueueArray mapStaticPasses;
 		RenderQueueArray mapDynamicPasses;
 
+		mapDSGraphItems<float, false> mapUI3D;
+		mapDSGraphItems<float, false> mapUI3DEmissive;
+#if RENDER == R_R4
+		// Main draws DX11 material-sorted icons front to back.
+		mapDSGraphItems<float, false> mapUI3DSorted;
+#else
+		mapDSGraphItems<float, true> mapUI3DSorted;
+#endif
+		mapDSGraphItems<float, false> mapCustomFOV;
+		mapSorted<float, true, false, false, true> mapCustomFOVSorted;
 		mapDSGraphItems<float, false> mapHUD;
 		mapSorted<float, true, false, false, false> mapHUDSorted;
 
@@ -199,11 +211,17 @@ namespace R_dsgraph
 #ifdef USE_DX11
 		mapDSGraphItems<float, true> mapScopeHUDSorted;
 		mapDSGraphItems<float, false> mapScopeHUD;
+		mapDSGraphItems<float, false> mapScopeCamAttached;
+		mapDSGraphItems<float, false> mapScopeCamAttachedSorted;
+
+        mapDSGraphItems<float, false> mapScopeHUDFix;
+        mapDSGraphItems<float, false> HUDMask;
+        mapDSGraphItems<float, false> afterUpscaling;
 #endif
 		template<bool free = true>
 		IC void clear_graph(RenderQueueArray& queue, u32 _priority)
 		{
-			PROF_EVENT("r_dsgraph_clear_graph");
+			PROF_EVENT("r_dsgraph_clear_graph", PROF_CAT(Rendering));
 			for (u32 iPass = 0; iPass < SHADER_PASSES_MAX; ++iPass)
 			{
 				if constexpr (free)
@@ -262,6 +280,14 @@ namespace R_dsgraph
 		{
 			if constexpr (free)
 			{
+				mapUI3D.clear_and_free();
+				mapUI3DEmissive.clear_and_free();
+				mapUI3DSorted.clear_and_free();
+				mapCustomFOV.clear_and_free();
+				mapCustomFOVSorted.Sorted.clear_and_free();
+				mapCustomFOVSorted.Emissive.clear_and_free();
+				mapCustomFOVSorted.Distort.clear_and_free();
+				mapCustomFOVSorted.Wmark.clear_and_free();
 				mapHUD.clear_and_free();
 				mapHUDSorted.Wmark.clear_and_free();
 				mapHUDSorted.Emissive.clear_and_free();
@@ -274,12 +300,26 @@ namespace R_dsgraph
 				mapCamAttachedSorted.Distort.clear_and_free();
 
 #ifdef USE_DX11
+				mapScopeCamAttached.clear_and_free();
+				mapScopeCamAttachedSorted.clear_and_free();
 				mapScopeHUD.clear_and_free();
 				mapScopeHUDSorted.clear_and_free();
+
+                mapScopeHUDFix.clear_and_free();
+                HUDMask.clear_and_free();
+                afterUpscaling.clear_and_free();
 #endif
 			}
 			else
 			{
+				mapUI3D.clear();
+				mapUI3DEmissive.clear();
+				mapUI3DSorted.clear();
+				mapCustomFOV.clear();
+				mapCustomFOVSorted.Sorted.clear();
+				mapCustomFOVSorted.Emissive.clear();
+				mapCustomFOVSorted.Distort.clear();
+				mapCustomFOVSorted.Wmark.clear();
 				mapHUD.clear();
 				mapHUDSorted.Wmark.clear();
 				mapHUDSorted.Emissive.clear();
@@ -292,8 +332,14 @@ namespace R_dsgraph
 				mapCamAttachedSorted.Distort.clear();
 
 #ifdef USE_DX11
+				mapScopeCamAttached.clear();
+				mapScopeCamAttachedSorted.clear();
 				mapScopeHUD.clear();
 				mapScopeHUDSorted.clear();
+
+                mapScopeHUDFix.clear();
+                HUDMask.clear();
+                afterUpscaling.clear();
 #endif
 			}
 		}

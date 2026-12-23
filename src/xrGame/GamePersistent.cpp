@@ -30,6 +30,7 @@
 #include "UI/UIGameTutorial.h"
 
 #include "../xrEngine/xr_input.h"
+#include "../xrEngine/shader_bus.h"
 
 #ifndef MASTER_GOLD
 #	include "custommonster.h"
@@ -276,9 +277,39 @@ void CGamePersistent::OnGameEnd()
 	xr_delete(g_stalker_velocity_holder);
 }
 
+// { volume_mult = number } from a sound hook's return. 1.0 (vanilla) when nil, not a table, or not a number.
+static float ambient_hook_volume_mult(const ::luabind::object& output)
+{
+	if (output && output.type() == LUA_TTABLE)
+	{
+		auto volume_mult_obj = output["volume_mult"];
+		if (volume_mult_obj.type() == LUA_TNUMBER)
+			return ::luabind::object_cast<float>(volume_mult_obj);
+	}
+	return 1.0f;
+}
+
+// Thunderbolt clap crossing. CEffect_Thunderbolt (xrEngine) has no script-engine reach, so it calls this
+// IGame_Persistent virtual and the functor fires here, the COnBeforePlayHudSound shape. An unset global leaves vanilla.
+float CGamePersistent::OnThunderboltSound(LPCSTR file, float distance)
+{
+	::luabind::functor<::luabind::object> funct;
+	if (ai().script_engine().functor("_G.COnThunderboltSound", funct))
+		return ambient_hook_volume_mult(funct(file, distance));
+	return 1.0f;
+}
+
+float CGamePersistent::OnRainSound(LPCSTR file)
+{
+	::luabind::functor<::luabind::object> funct;
+	if (ai().script_engine().functor("_G.COnRainSound", funct))
+		return ambient_hook_volume_mult(funct(file));
+	return 1.0f;
+}
+
 void CGamePersistent::WeathersUpdate()
 {
-	PROF_EVENT("CGamePersistent WeathersUpdate");
+	PROF_EVENT("CGamePersistent WeathersUpdate", PROF_CAT(Scene));
 	if (g_pGameLevel && !g_dedicated_server)
 	{
 		CActor* actor = smart_cast<CActor*>(Level().CurrentViewEntity());
@@ -316,7 +347,22 @@ void CGamePersistent::WeathersUpdate()
 					pos.z = _sin(angle);
 					pos.normalize().mul(ch.get_rnd_sound_dist()).add(Device.vCameraPosition);
 					pos.y += 10.f;
-					snd.play_at_pos(0, pos);
+
+					// Ambient bed hook, mirrors COnBeforePlayHudSound: Lua may veto (0) or attenuate; absent global = exact vanilla
+					float bed_volume_mult = 1.0f;
+					::luabind::functor<::luabind::object> bed_funct;
+					if (ai().script_engine().functor("_G.COnAmbientBed", bed_funct))
+					{
+						LPCSTR bed_file = snd._handle() ? snd._handle()->file_name() : "";
+						bed_volume_mult = ambient_hook_volume_mult(bed_funct(ch.m_load_section.c_str(), bed_file, pos));
+					}
+
+					if (bed_volume_mult > EPS_S)
+					{
+						snd.play_at_pos(0, pos);
+						if (bed_volume_mult < 1.0f)
+							snd.set_volume(bed_volume_mult);
+					}
 
 					if (!snd._handle() || Core.ParamsData.test(ECoreParams::nosound))
 						continue;
@@ -350,7 +396,23 @@ void CGamePersistent::WeathersUpdate()
                     offset.z += Random.randF(0.5f, 5.f) * (Random.randF(0.f, 1.f) < 0.5f ? -1.f : 1.f);
 					pos.add(Device.vCameraPosition, offset);
 					ambient_particles->play_at_pos(pos);
-					if (eff->sound._handle()) eff->sound.play_at_pos(0, pos);
+
+					// Ambient-effect sound hook. Lua may veto (0) or attenuate the recording. The particle burst and wind blast play either way.
+					// An unset global leaves exact vanilla.
+					if (eff->sound._handle())
+					{
+						float effect_volume_mult = 1.0f;
+						::luabind::functor<::luabind::object> effect_funct;
+						if (ai().script_engine().functor("_G.COnAmbientEffectSound", effect_funct))
+							effect_volume_mult = ambient_hook_volume_mult(effect_funct(eff->sound._handle()->file_name(), pos));
+
+						if (effect_volume_mult > EPS_S)
+						{
+							eff->sound.play_at_pos(0, pos);
+							if (effect_volume_mult < 1.0f)
+								eff->sound.set_volume(effect_volume_mult);
+						}
+					}
 
 
 					Environment().wind_blast_strength_start_value = Environment().wind_strength_factor;
@@ -615,7 +677,7 @@ extern CUISequencer* g_tutorial2;
 
 void CGamePersistent::OnFrame()
 {
-	PROF_EVENT("CGamePersistent OnFrame");
+	PROF_EVENT("CGamePersistent OnFrame", PROF_CAT(GameLogic));
 	if (Device.dwPrecacheFrame == 5 && m_intro_event.empty())
 	{
 		m_intro_event.bind(this, &CGamePersistent::game_loaded);
@@ -734,14 +796,14 @@ void CGamePersistent::OnFrame()
 	{
 		if (!mt_Scheduler)
 		{
-			PROF_EVENT("Sheduler");
+			PROF_EVENT("Sheduler", PROF_CAT(GameLogic));
 			::Engine.Sheduler.Update();
 		}
 		else
 		{
             if (!mt_SchedulerRT)
             {
-                PROF_EVENT("Sheduler RT");
+                PROF_EVENT("Sheduler RT", PROF_CAT(GameLogic));
                 ::Engine.Sheduler.UpdateInit();
                 ::Engine.Sheduler.UpdateRT();
             }
@@ -791,6 +853,17 @@ void CGamePersistent::ImGui_OnRender(LPCSTR name)
 	}
 }
 
+void CGamePersistent::ImGui_OnShow(bool show)
+{
+	if (!g_pGameLevel || !g_pGameLevel->bReady) return;
+
+	::luabind::functor<void> imgui_show;
+	if (ai().script_engine().functor("callbacks_gameobject.on_imgui_show", imgui_show))
+	{
+        imgui_show(show);
+	}
+}
+
 #include "game_sv_single.h"
 #include "xrServer.h"
 #include "UIGameCustom.h"
@@ -801,7 +874,7 @@ void CGamePersistent::OnEvent(EVENT E, u64 P1, u64 P2)
 {
 	if (E == eQuickLoad)
 	{
-		PROF_EVENT("eQuickLoad");
+		PROF_EVENT("eQuickLoad", PROF_CAT(Scene));
 		if (Device.Paused())
 			Device.Pause(FALSE, TRUE, TRUE, "eQuickLoad");
 
@@ -824,6 +897,7 @@ void CGamePersistent::OnEvent(EVENT E, u64 P1, u64 P2)
 		game_sv_Single* game = smart_cast<game_sv_Single*>(Level().Server->game);
 		R_ASSERT(game);
 		game->restart_simulator(saved_name);
+		ShaderBus::level_loaded();
 		xr_free(saved_name);
 		return;
 	}
@@ -996,7 +1070,7 @@ void CGamePersistent::RestoreEffectorDOF()
 //	m_dof		[4];	// 0-dest 1-current 2-from 3-original
 void CGamePersistent::UpdateDof()
 {
-	PROF_EVENT("CGamePersistent UpdateDof");
+	PROF_EVENT("CGamePersistent UpdateDof", PROF_CAT(Camera));
 
 	static float diff_far = pSettings->r_float("zone_pick_dof", "far"); //70.0f;
 	static float diff_near = pSettings->r_float("zone_pick_dof", "near"); //-70.0f;

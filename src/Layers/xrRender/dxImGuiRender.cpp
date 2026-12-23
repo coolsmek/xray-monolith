@@ -5,6 +5,7 @@
 
 #if defined(USE_DX11)
 #include <backends/imgui_impl_dx11.h>
+#include "../xrRenderDX10/dx10GpuTimeline.h"
 #elif defined(USE_DX10)
 #include <backends/imgui_impl_dx10.h>
 #else
@@ -67,7 +68,11 @@ void dxImGuiRender::Frame()
 void dxImGuiRender::Render(ImDrawData* data)
 {
 #if defined(USE_DX11)
+    // The timeline window shows its own draw cost through this scope
+    const u32 scope = ps_r__gpu_timeline ? gpu_timeline::scope_begin(L"imgui") : gpu_timeline::no_scope;
     ImGui_ImplDX11_RenderDrawData(data);
+    if (scope != gpu_timeline::no_scope)
+        gpu_timeline::scope_end(scope);
 #elif defined(USE_DX10)
     ImGui_ImplDX10_RenderDrawData(data);
 #else
@@ -115,7 +120,17 @@ void dxImGuiRender::OnDeviceResetBegin()
 #elif defined(USE_DX10)
     ImGui_ImplDX10_InvalidateDeviceObjects();
 #else
+	// Retain a temporary reference so we can check ownership after backend teardown.
+	IDirect3DTexture9* fontTexture = reinterpret_cast<IDirect3DTexture9*>(ImGui::GetIO().Fonts->TexID);
+	if (fontTexture)
+		fontTexture->AddRef();
     ImGui_ImplDX9_InvalidateDeviceObjects();
+	if (fontTexture)
+	{
+		const ULONG references = fontTexture->Release();
+		if (references)
+			Msg("! DX9 reset: resource still referenced: ImGui font texture (%lu)", references);
+	}
 #endif
 }
 

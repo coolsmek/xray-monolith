@@ -9,6 +9,18 @@
 #include "../xrRender/QueryHelper.h"
 
 #include	"../xrRender/dxRenderDeviceRender.h"
+#include "../xrRenderDX10/dx10GpuTimeline.h"
+
+namespace
+{
+bool ui_3d_icon_atlas_active = false;
+Fmatrix ui_3d_icon_project_saved;
+Fmatrix ui_3d_icon_full_transform_saved;
+}
+
+#if XRCORE_PROFILER == PROFILER_OPTICK
+extern CRender::_stats g_prof_stats_tagged;
+#endif
 
 void CRender::render_menu()
 {
@@ -20,7 +32,7 @@ void CRender::render_menu()
 
 	// Main Render
 	{
-		Target->u_setrt(Target->rt_Generic_0, 0, 0, HW.pBaseZB); // LDR RT
+        Target->u_setrt(RImplementation.o.ssfx_core ? Target->rt_sceneAA : Target->rt_Generic_0, 0, 0, HW.pBaseZB); // LDR RT
 		g_pGamePersistent->OnRenderPPUI_main(); // PP-UI
 	}
 
@@ -64,7 +76,21 @@ extern u32 g_r;
 
 void CRender::Render()
 {
-	PIX_EVENT(CRender_Render);
+	PIX_EVENT_C(CRender_Render, dx10_marker_frame);
+	dx10_annotate_frame();
+	CDSGraphManager::bus_live_bits = ShaderBus::mask_live_bits(&CDSGraphManager::bus_layer_bits, &CDSGraphManager::bus_hidden_bits, &CDSGraphManager::bus_forward_bits);
+	// tagged world items keep their queue 0 packets for the mask pass after the scene
+	GMBase.bus_mask_on = CDSGraphManager::bus_live_bits && Target->rt_bus_mask && !Device.m_SecondViewport.IsSVPFrame();
+	if (!GMBase.bus_mask_on || !Target->rt_bus_mask_layer)
+		CDSGraphManager::bus_layer_bits = 0;
+	if (!GMBase.bus_mask_on || !Target->rt_bus_cover_mask)
+	{
+		CDSGraphManager::bus_hidden_bits = 0;
+		CDSGraphManager::bus_forward_bits = 0;
+	}
+
+    Device.dwWidth = Device.Target_Width;
+    Device.dwHeight = Device.Target_Height;
 
 	rmNormal();
 
@@ -87,6 +113,8 @@ void CRender::Render()
 
 	if (m_bFirstFrameAfterReset)
 	{
+        UpdateSSFXTerrain_Textures = true;
+
 		for (light* L : v_all_lights)//critical!!!
 			L->m_moving_frames = 0;
 
@@ -94,10 +122,15 @@ void CRender::Render()
 		return;
 	}
 
+    Device.dwWidth = Device.Real_Width;
+    Device.dwHeight = Device.Real_Height;
+
 	if ((Device.dwFrame % (u32)ps_r__tex_evict_interval) == 0)
 		dxRenderDeviceRender::Instance().Resources->EvictStalledTextures();
 
 	//.	VERIFY					(g_pGameLevel && g_pGameLevel->pHUD);
+
+	Target->phase_bus(ShaderBus::stage_frame);
 
 	// Configure
 	RImplementation.o.distortion = FALSE; // disable distorion
@@ -135,6 +168,7 @@ void CRender::Render()
 
     if (RImplementation.o.ssfx_motionvectors)
     {
+        PIX_EVENT(DEFER_SKY_MVECTORS);
         Target->u_setrt(Device.dwWidth, Device.dwHeight, 0, 0, Target->rt_ssfx_motion_vectors->pRT, 0);
 
         FLOAT ColorRGBA[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
@@ -156,20 +190,32 @@ void CRender::Render()
 
 	//******* Main render :: PART-0	-- first
 	{
-		PIX_EVENT(DEFER_PART0_SPLIT);
+		PIX_EVENT_C(DEFER_PART0_SPLIT, dx10_marker_gbuffer);
 		// level, SPLIT
 		Target->phase_scene_begin();
 		GMBase.r_dsgraph_render_static(0);
-		GMBase.r_dsgraph_render_dynamic(0);
+		if (GMBase.bus_mask_runs())
+			GMBase.r_dsgraph_bus_keep_xforms();
+		GMBase.r_dsgraph_render_dynamic(0, !GMBase.bus_mask_runs());
+
+        if (RImplementation.o.ssfx_ice)
+        {
+            HW.pContext->CopyResource(RImplementation.Target->rt_ssfx_temp->pSurface, RImplementation.Target->rt_Color->pSurface);
+            HW.pContext->CopyResource(RImplementation.Target->rt_ssfx_accum->pSurface, RImplementation.Target->rt_Position->pSurface);
+            RImplementation.GMBase.r_dsgraph_render_water();
+        }
+
 		Target->disable_aniso();
 	}
 
 	//  Redotix99: for 3D Shader Based Scopes 	
 	if (scope_3D_fake_enabled)
 	{
+		PIX_EVENT(DEFER_SCOPE_ZB_COPY);
 		ID3D11Resource* zbuffer_res;
 		HW.pBaseZB->GetResource(&zbuffer_res);
 		HW.pContext->CopyResource(RImplementation.Target->rt_tempzb->pSurface, zbuffer_res);
+		zbuffer_res->Release();
 	}
 
 	if (RImplementation.o.dx10_msaa)
@@ -186,14 +232,19 @@ void CRender::Render()
 
 	//******* Main render :: PART-1 (second)
 	{
-		PIX_EVENT(DEFER_PART1_SPLIT);
+		PIX_EVENT_C(DEFER_PART1_SPLIT, dx10_marker_gbuffer);
 		// level
 		Target->phase_scene_begin();
-		GMBase.r_dsgraph_capture_hud();
-		GMBase.r_dsgraph_render_hud();
-		GMBase.r_dsgraph_render_lods(true,true);
+//		GMBase.r_dsgraph_capture_hud();
+//		GMBase.r_dsgraph_render_hud();
+//		GMBase.r_dsgraph_render_lods(true,true);
 		if (Details) Details->Render();
+        if (RImplementation.o.ssfx_core) HW.pContext->CopyResource(RImplementation.Target->rt_Accumulator->pSurface, RImplementation.Target->rt_Position->pSurface);
+        GMBase.r_dsgraph_capture_hud();
+        GMBase.r_dsgraph_render_hud();
+        GMBase.r_dsgraph_render_lods(true, true);
 		Target->phase_scene_end();
+		if (GMBase.bus_mask_runs()) GMBase.r_dsgraph_render_bus_mask();
 	}
 
 	// Wall marks
@@ -212,6 +263,17 @@ void CRender::Render()
 		Target->mark_msaa_edges();
 	}
 
+    if (RImplementation.o.ssfx_core)
+    {
+        Target->phase_ssfx_special_pos();
+
+        if (RImplementation.o.ssfx_terrain && UpdateSSFXTerrain_Textures)
+        {
+            UpdateSSFXTerrain_Textures = false;
+            Target->phase_ssfx_build_terrain();
+        }
+    }
+
 	//	TODO: DX10: Implement DX10 rain.
 	if (ps_r2_ls_flags.test(R3FLAG_DYN_WET_SURF))
 	{
@@ -219,16 +281,25 @@ void CRender::Render()
 		render_rain();
 	}
 
+	Target->phase_bus(ShaderBus::stage_gbuffer);
+
 	{
 		// Save previus and current matrices
 		{
-			static Fmatrix mm_saved_viewproj;
+			static Fmatrix mm_saved_viewproj, mm_prev_to_cur;
 
 			if (!Device.m_SecondViewport.IsSVPFrame())
 			{
 				Target->Matrix_previous.mul(mm_saved_viewproj, Device.mInvView);
 				Target->Matrix_current.set(Device.mProject);
 				mm_saved_viewproj.set(Device.mFullTransform);
+
+                Fmatrix inv_prev;
+                inv_prev.invert(mm_prev_to_cur);
+                mm_prev_to_cur.mul_43(Device.mView, inv_prev);
+                Target->Matrix_Prev_to_Cur.set(mm_prev_to_cur);
+
+                mm_prev_to_cur.set(Device.mView);
 			}
 		}
 
@@ -239,6 +310,7 @@ void CRender::Render()
 			// SSS Shadows
 			if (ps_ssfx_sss_quality.z > 0)
 			{
+				PIX_EVENT(phase_ssfx_sss);
 				Target->phase_ssfx_sss();
 				sss_rendered = true;
 			}
@@ -255,6 +327,7 @@ void CRender::Render()
 			if (ps_ssfx_sss_quality.w > 0)
 			{
 				// Extra lights
+				PIX_EVENT(phase_ssfx_sss_ext);
 				Target->phase_ssfx_sss_ext(RImplementation.LP_normal);
 				sss_extended_rendered = true;
 			}
@@ -273,7 +346,7 @@ void CRender::Render()
 	// Directional light - fucking sun
 	if (bSUN) //bSUN && Device.dwFrame & 1 --Delayed sun update. Worth to check it in future
 	{
-		PIX_EVENT(DEFER_SUN);
+		PIX_EVENT_C(DEFER_SUN, dx10_marker_lights);
 		RImplementation.stats.l_visible ++;
 		render_sun_cascades();
 		Target->increment_light_marker();
@@ -283,7 +356,7 @@ void CRender::Render()
 	phase = PHASE_NORMAL;
 
 	{
-		PIX_EVENT(DEFER_SELF_ILLUM);
+		PIX_EVENT_C(DEFER_SELF_ILLUM, dx10_marker_lights);
 		Target->phase_accumulator();
 		// Render emissive geometry, stencil - write 0x0 at pixel pos
 		RCache.set_xform_project(Device.mProject);
@@ -303,6 +376,7 @@ void CRender::Render()
 
 	if (RImplementation.o.ssfx_bloom)
 	{
+		PIX_EVENT(DEFER_EMISSIVE_BLOOM);
 		// Render Emissive on `rt_ssfx_bloom_emissive`
 		FLOAT ColorRGBA[4] = { 0,0,0,0 };
 		HW.pContext->ClearRenderTargetView(Target->rt_ssfx_bloom_emissive->pRT, ColorRGBA);
@@ -315,44 +389,123 @@ void CRender::Render()
 
 	// Lighting, non dependant on OCCQ
 	{
-		PIX_EVENT(DEFER_LIGHT_NO_OCCQ);
+		PIX_EVENT_C(DEFER_LIGHT_NO_OCCQ, dx10_marker_lights);
 		Target->phase_accumulator();
 		render_lights(LP_normal);
 	}
 
 	// Lighting, dependant on OCCQ
 	{
-		PIX_EVENT(DEFER_LIGHT_OCCQ);
+		PIX_EVENT_C(DEFER_LIGHT_OCCQ, dx10_marker_lights);
 		render_lights(LP_pending);
 	}
 
 	{
-		if (RImplementation.o.ssfx_volumetric)
+		if (RImplementation.o.ssfx_volumetric && RImplementation.o.advancedpp)
+		{
+			PIX_EVENT(phase_ssfx_volumetric_blur);
 			Target->phase_ssfx_volumetric_blur();
+		}
 	}
 
 	phase = PHASE_NORMAL;
 
 	// Postprocess
 	{
-		PIX_EVENT(DEFER_LIGHT_COMBINE);
+		PIX_EVENT_C(DEFER_LIGHT_COMBINE, dx10_marker_lights);
 		Target->phase_combine();
 	}
 
 	if (Details)
 		Details->details_clear();
 
-	if (g_hud)
-	{
-        PROF_EVENT("render_hud");
-		if (g_hud->RenderActiveItemUIQuery())
-			GMBase.r_dsgraph_render_hud_ui();
-		if (g_hud->RenderCamAttachedUIQuery())
-			GMBase.r_dsgraph_render_cam_ui();
-	}
-
+#if XRCORE_PROFILER == PROFILER_OPTICK
+	// Counts since the last tag, the stats screen zeroes these counters
+	PROF_TAG("lights visible", stats.l_visible - g_prof_stats_tagged.l_visible);
+	PROF_TAG("lights shadowed", stats.ls_shadowed_rendered - g_prof_stats_tagged.ls_shadowed_rendered);
+	PROF_TAG("occlusion queries", stats.o_queries - g_prof_stats_tagged.o_queries);
+	PROF_TAG("occlusion culled", stats.o_culled - g_prof_stats_tagged.o_culled);
+	g_prof_stats_tagged = stats;
+#endif
 }
 #include "../xrRender/CHudInitializer.h"
+
+void CRender::RenderUI3DDirect()
+{
+	HW.pContext->ClearDepthStencilView(HW.pBaseZB, D3D_CLEAR_DEPTH | D3D_CLEAR_STENCIL, 1.0f, 0);
+
+	RCache.set_Z(FALSE);
+	RCache.set_RT(HW.pBaseRT, 0);
+	GMUI3D.r_dsgraph_render_ui_3d();
+}
+
+bool CRender::GetUI3DIconAtlasInfo(u32& width, u32& height, float& resolution)
+{
+	if (!ps_r4_atlas || !Target || !Target->rt_ui_3d_icons)
+		return false;
+	width = Target->rt_ui_3d_icons->dwWidth;
+	height = Target->rt_ui_3d_icons->dwHeight;
+	resolution = clampr(ps_r4_atlas_resolution, 0.1f, 1.f);
+	return true;
+}
+
+bool CRender::BeginUI3DIconAtlas()
+{
+	if (ui_3d_icon_atlas_active || !ps_r4_atlas || !Target || !Target->rt_ui_3d_icons)
+		return false;
+
+	ui_3d_icon_atlas_active = true;
+	ui_3d_icon_project_saved = Device.mProject3DIcons;
+	ui_3d_icon_full_transform_saved = Device.mFullTransform3DIcons;
+
+	const u32 width = Target->rt_ui_3d_icons->dwWidth;
+	const u32 height = Target->rt_ui_3d_icons->dwHeight;
+	// Match the allocated atlas aspect ratio to keep model proportions intact.
+	Device.mProject3DIcons.build_projection_ortho(UI_3D_ICON_ORTHO_HEIGHT * float(width) / float(height),
+		UI_3D_ICON_ORTHO_HEIGHT, UI_3D_ICON_NEAR_PLANE, UI_3D_ICON_FAR_PLANE);
+	Device.mFullTransform3DIcons.mul(Device.mProject3DIcons, Device.mView);
+
+	const ref_rt& raw = Target->rt_ui_3d_icons_raw_msaa ?
+		Target->rt_ui_3d_icons_raw_msaa : Target->rt_ui_3d_icons_raw;
+	Target->u_setrt(raw, nullptr, nullptr, Target->rt_ui_3d_icons_depth->pZRT);
+	Target->set_viewport_size(HW.pContext, width, height);
+
+	const float clear_color[4] = {0.f, 0.f, 0.f, 0.f};
+	HW.pContext->ClearRenderTargetView(raw->pRT, clear_color);
+	HW.pContext->ClearDepthStencilView(Target->rt_ui_3d_icons_depth->pZRT,
+		D3D_CLEAR_DEPTH | D3D_CLEAR_STENCIL, 1.f, 0);
+	return true;
+}
+
+void CRender::BeginUI3DIconAtlasItem()
+{
+	// The MT graph retains every submission, including repeated visuals in different cells.
+}
+
+void CRender::EndUI3DIconAtlas()
+{
+	if (!ui_3d_icon_atlas_active)
+		return;
+
+	RCache.set_Z(FALSE);
+	GMUI3D.r_dsgraph_render_ui_3d();
+
+	// The postprocess expects an ordinary Texture2D. Resolve the multisampled
+	// model atlas after all cells have been rendered, before sampling it.
+	Target->u_setrt(Target->rt_ui_3d_icons->dwWidth, Target->rt_ui_3d_icons->dwHeight,
+		nullptr, nullptr, nullptr, nullptr);
+	if (Target->rt_ui_3d_icons_raw_msaa)
+		HW.pContext->ResolveSubresource(Target->rt_ui_3d_icons_raw->pSurface, 0,
+			Target->rt_ui_3d_icons_raw_msaa->pSurface, 0, DXGI_FORMAT_R8G8B8A8_UNORM);
+	Target->phase_ui_3d_icons_postprocess();
+
+	Device.mProject3DIcons = ui_3d_icon_project_saved;
+	Device.mFullTransform3DIcons = ui_3d_icon_full_transform_saved;
+	Target->u_setrt(Device.dwWidth, Device.dwHeight, HW.pBaseRT, nullptr, nullptr, HW.pBaseZB);
+	Target->set_viewport_size(HW.pContext, float(Device.dwWidth), float(Device.dwHeight));
+	RCache.set_Z(FALSE);
+	ui_3d_icon_atlas_active = false;
+}
 
 void CRender::render_forward()
 {
@@ -366,10 +519,23 @@ void CRender::render_forward()
 		//	Igor: we don't want to render old lods on next frame.
 		GMBase.r_dsgraph_render_static(1); // normal level, secondary priority
 		CParticlesAsync::Wait();
+		if (GMBase.bus_mask_runs()) GMBase.r_dsgraph_bus_keep_forward();
 		GMBase.r_dsgraph_render_dynamic(1);
 		GMBase.fade_render(); // faded-portals
 		GMBase.r_dsgraph_render_sorted(false); // strict-sorted geoms
-		g_pGamePersistent->Environment().RenderLast(); // rain/thunder-bolts
+		if (GMBase.bus_mask_runs()) GMBase.r_dsgraph_render_bus_forward();
+		//g_pGamePersistent->Environment().RenderLast(); // rain/thunder-bolts
+
+		// Item and camera attachment UI draws before the sorted HUD so nearer glass and the post chain cover it
+		if (g_hud)
+		{
+			PROF_EVENT("render_hud", PROF_CAT(Rendering));
+			if (g_hud->RenderActiveItemUIQuery())
+				GMBase.r_dsgraph_render_hud_ui();
+			if (g_hud->RenderCamAttachedUIQuery())
+				GMBase.r_dsgraph_render_cam_ui();
+		}
+
 		GMBase.r_dsgraph_render_sorted_hud();
 	}
 
@@ -389,6 +555,7 @@ void CRender::render_Reticle()
 
 void CRender::RenderToTarget(RRT target)
 {
+	PIX_EVENT(render_to_target);
 	ref_rt* RT = nullptr;
 
 	switch (target)
@@ -408,4 +575,15 @@ void CRender::RenderToTarget(RRT target)
 	HW.m_pSwapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (LPVOID*)&pBuffer);
 	HW.pContext->CopyResource((*RT)->pSurface, pBuffer);
 	pBuffer->Release();
+}
+
+u32 CRender::ScopeBegin(LPCWSTR name)
+{
+	return ps_r__gpu_timeline ? gpu_timeline::scope_begin(name) : gpu_timeline::no_scope;
+}
+
+void CRender::ScopeEnd(u32 scope)
+{
+	if (scope != gpu_timeline::no_scope)
+		gpu_timeline::scope_end(scope);
 }

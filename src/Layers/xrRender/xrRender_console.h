@@ -3,6 +3,18 @@
 #pragma once
 
 // Common
+extern ECORE_API int trees_branches_cullmode;
+extern ECORE_API int trees_trunk_alphamask;
+extern ECORE_API int ps_ssfx_upscaler_automipmap;
+extern ECORE_API u32 ps_r_upscaler_qual_token;
+extern ECORE_API int ps_ssfx_reflex;
+extern ECORE_API Fvector3 ps_ssfx_sun_resolution;
+extern ECORE_API Fvector3 ps_ssfx_sun_delay;
+extern ECORE_API float ps_ssfx_upscaler_sharp;
+extern ECORE_API int ps_ssfx_upscaler;
+extern ECORE_API u32 ps_r_dlsspreset_token;
+extern ECORE_API Fvector4 ps_ssfx_dlss;
+extern ECORE_API Fvector4 ps_ssfx_fsr;
 extern ECORE_API float ps_ssfx_fog_scattering;
 extern ECORE_API Fvector4 ps_ssfx_motionblur;
 extern ECORE_API Fvector4 ps_ssfx_taa;
@@ -210,6 +222,7 @@ extern ECORE_API float ps_r2_ss_sunshafts_radius;
 extern u32 ps_sunshafts_mode;
 
 extern ECORE_API float hud_fov_aim_factor;
+extern ECORE_API int interpolation_based_scope_zoom;
 
 //--DSR-- SilencerOverheat_start
 extern ECORE_API float sil_glow_max_temp;
@@ -232,6 +245,8 @@ extern ECORE_API float ps_r2_tnmp_w; // r2-only
 extern ECORE_API float ps_r2_tnmp_exposure; // r2-only
 extern ECORE_API float ps_r2_tnmp_gamma; // r2-only
 extern ECORE_API float ps_r2_tnmp_onoff; // r2-only
+
+extern ECORE_API float ps_r4_full_detail_distance_scale; // r4-only
 
 /* --- HDR10 parameters --- */
 extern ECORE_API float ps_r4_hdr10_whitepoint_nits; // r4-only
@@ -284,6 +299,11 @@ extern ECORE_API float ps_r2_img_exposure; // r2-only
 extern ECORE_API float ps_r2_img_gamma; // r2-only
 extern ECORE_API float ps_r2_img_saturation; // r2-only
 extern ECORE_API Fvector ps_r2_img_cg; // r2-only
+extern ECORE_API float ps_r4_atlas_resolution; // r4-only
+extern ECORE_API int ps_r4_atlas;
+extern ECORE_API int ps_r4_atlas_width;
+extern ECORE_API int ps_r4_atlas_height;
+extern ECORE_API u32 ps_r4_atlas_msaa;
 
 ////
 
@@ -300,6 +320,8 @@ extern ECORE_API int opt_static;
 extern ECORE_API int opt_dynamic;
 extern ECORE_API int ps_pfx_volumetric_mode;
 extern ECORE_API int ps_r__portal_traverse_stats;
+// r__gpu_timeline, GPU timestamps around every PIX_EVENT scope for the gpu_timeline window
+extern ECORE_API int ps_r__gpu_timeline;
 
 enum : u64
 {

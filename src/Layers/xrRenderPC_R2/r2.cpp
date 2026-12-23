@@ -389,11 +389,26 @@ void CRender::reset_begin()
 
 	xr_delete(Target);
 	HWOCC.occq_destroy();
+
+	// Per-light queries are separate from HWOCC and also block a DX9 device reset.
+	for (light* L : v_all_lights)
+	{
+		dx9_release_reset_resource(L->vis.Q, "light occlusion query");
+		L->vis.pending = false;
+	}
 }
 
 void CRender::reset_end()
 {
 	HWOCC.occq_create(occq_size);
+
+	for (light* L : v_all_lights)
+	{
+		CHK_DX(HW.pDevice->CreateQuery(D3DQUERYTYPE_OCCLUSION, &L->vis.Q));
+		L->vis.frame2test = 0;
+		L->vis.visible = true;
+		L->vis.pending = false;
+	}
 
 	Target = xr_new<CRenderTarget>();
 
@@ -415,6 +430,13 @@ void CRender::reset_end()
 void CRender::OnFrame()
 {
 	Models->DeleteQueue();
+
+	if (details_reload_pending)
+	{
+		details_reload_pending = false;
+		if (b_loaded)
+			details_reload(Details);
+	}
 
 	{
 		//Lights Delete queue
@@ -486,8 +508,17 @@ IRenderVisual* CRender::model_CreateParticles(LPCSTR name)
 
 void CRender::models_Prefetch() { Models->Prefetch(); }
 void CRender::models_PrefetchOne(LPCSTR name, bool assert) { Models->Prefetch_One(name, assert); }
-void CRender::models_Clear(BOOL b_complete) { Models->ClearPool(b_complete); }
-bool CRender::models_Exists(LPCSTR name) { return Models->Exists(name); }
+void CRender::models_Clear(BOOL b_complete)
+{
+	// A partial clear in remove_objects() drains the pool but keeps zero-ref bases.
+	// Leave the instances for level_Unload() if it will perform a full clear.
+	if (!b_complete && b_loaded && g_pGameLevel && !g_pGameLevel->bReady &&
+		(psDeviceFlags2.test(rsClearModels) || psDeviceFlags2.test(rsClearAllResources)))
+		return;
+
+	Models->ClearPool(b_complete);
+}
+bool CRender::models_Exists(LPCSTR name, bool no_prefetch) { return Models->Exists(name, no_prefetch); }
 
 ref_shader CRender::getShader(int id)
 {
@@ -872,6 +903,7 @@ HRESULT CRender::shader_compile(
 	char c_ssao [32];
 	char c_sun_quality [32];
 	char c_smaa_quality [32];
+	char c_shader_bus [32];
 
 	char sh_name[MAX_PATH] = "";
 	u32 len = 0;
@@ -1251,6 +1283,14 @@ HRESULT CRender::shader_compile(
 		defines[def_it].Definition = "1";
 		def_it++;
 	}
+
+	// the bus version, in the cache name too so each version keeps its own build
+	xr_sprintf(c_shader_bus, "%d", ShaderBus::version());
+	defines[def_it].Name = "SHADER_BUS";
+	defines[def_it].Definition = c_shader_bus;
+	def_it++;
+	xr_strcat(sh_name, c_shader_bus);
+	len += xr_strlen(c_shader_bus);
 
 	/////////////////////////////////////////////
 	defines[def_it].Name = 0;

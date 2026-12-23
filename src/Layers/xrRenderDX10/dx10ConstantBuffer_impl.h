@@ -26,7 +26,7 @@ IC void dx10ConstantBuffer::set(R_constant* C, R_constant_load& L, const Fmatrix
 {
 	VERIFY(RC_float == C->type);
 	Fvector4* it = Access(L.index);
-	
+
 	bool bChanged = false;
 	switch (L.cls)
 	{
@@ -80,19 +80,32 @@ IC void dx10ConstantBuffer::set(R_constant* C, R_constant_load& L, const Fmatrix
 IC void dx10ConstantBuffer::set(R_constant* C, R_constant_load& L, const Fvector4& A)
 {
 	VERIFY(RC_float == C->type);
-	VERIFY(RC_1x4 == L.cls || RC_1x3 == L.cls || RC_1x2 == L.cls);
+	VERIFY(RC_1x4 == L.cls || RC_1x3 == L.cls || RC_1x2 == L.cls || RC_1x1 == L.cls);
+	//Fvector4*	it	= Access(L.index);
+	//it->set	(A);
 
-	VERIFY(u32((u32)L.index+lineSize) <= m_uiBufferSize);
 	float* it = (float*)Access(L.index);
 
 	size_t count = 4;
 	switch (L.cls)
 	{
-	case RC_1x2: count = 2; break;
-	case RC_1x3: count = 3; break;
-	case RC_1x4: count = 4; break;
-	default: break;
+	case RC_1x1:
+		count = 1;
+		break;
+	case RC_1x2:
+		count = 2;
+		break;
+	case RC_1x3:
+		count = 3;
+		break;
+	case RC_1x4:
+		count = 4;
+		break;
+	default:
+		break;
 	}
+
+    VERIFY(u32((u32)L.index+count*sizeof(float)) <= m_uiBufferSize);
 
 	if (memcmp(it, &A[0], count*sizeof(float)) != 0) {
 		CopyMemory(it, &A[0], count*sizeof(float));
@@ -142,7 +155,7 @@ IC void dx10ConstantBuffer::seta(R_constant* C, R_constant_load& L, u32 e, const
 	u32 base;
 	Fvector4* it;
 	bool bChanged = false;
-	
+
 	switch (L.cls)
 	{
 	case RC_2x4:
@@ -207,7 +220,7 @@ IC void dx10ConstantBuffer::seta(R_constant* C, R_constant_load& L, u32 e, const
 	u32 base = (u32)L.index + lineSize * e;
 	Fvector4* it = Access((u16)base);
 	VERIFY((base+lineSize) <= m_uiBufferSize);
-	
+
 	if (it->x != A.x || it->y != A.y || it->z != A.z || it->w != A.w) {
 		it->set(A);
 #if defined(USE_VK)
@@ -216,6 +229,15 @@ IC void dx10ConstantBuffer::seta(R_constant* C, R_constant_load& L, u32 e, const
 		m_bChanged = true;
 #endif
 	}
+}
+
+IC void dx10ConstantBuffer::set_bytes(R_constant_load& L, const void* data, u32 bytes)
+{
+	VERIFY((u32)L.index + L.size <= m_uiBufferSize);
+	BYTE* it = (BYTE*)Access(L.index);
+	const u32 copied = _min(bytes, L.size);
+	CopyMemory(it, data, copied);
+	ZeroMemory(it + copied, L.size - copied);
 }
 
 IC void* dx10ConstantBuffer::AccessDirect(R_constant_load& L, u32 DataSize)

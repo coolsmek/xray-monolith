@@ -32,6 +32,7 @@
 
 #include "xrSash.h"
 #include "MonitorList.h"
+#include "renderdoc_integration.h"
 
 extern "C" void XR_EARLY_INIT();
 
@@ -321,12 +322,13 @@ void execUserScript()
 {
 	Console->Execute("default_controls");
 	Console->ExecuteScript(Console->ConfigFile);
-	Console->Execute("dump_cvar");
+    if (Console->GetBool("dump_cvar_enable"))
+	    Console->Execute("dump_cvar");
 }
 
 void slowdownthread(void*)
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(Debug));
 
 	// Sleep (30*1000);
 	for (;;)
@@ -400,7 +402,7 @@ void DiscordLog(discord::LogLevel level, std::string message)
 
 void updateDiscordPresence()
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(Network));
 
 	if (!use_discord)
 		return;
@@ -416,13 +418,13 @@ void updateDiscordPresence()
 		discordPresence.GetAssets().SetLargeText("");
 		discordPresence.GetAssets().SetSmallImage("");
 		discordPresence.GetAssets().SetSmallText("");
-			
+
 		// Pause Menu
 		if (discord_gameinfo.ingame)
 			snprintf(state_buffer, 128, discord_strings.paused);
 		else
 			discordPresence.SetDetails("");
-	}	
+	}
 
 	// Loading
 	else if (discord_gameinfo.loadscreen)
@@ -559,7 +561,7 @@ void updateDiscordPresence()
 void Init_Discord()
 {
 	auto result = discord::Core::Create(477910171964801060, DiscordCreateFlags_NoRequireDiscord, &discord_core);
-	
+
 	if (result != discord::Result::Ok)
 	{
 		Msg("[Discord RPC] Failed to create Discord RPC");
@@ -645,24 +647,24 @@ void Startup()
 	// Initialize APP
 	Device.Create();
 
-#ifdef VK_ENABLE_TESTS	
+#ifdef VK_ENABLE_TESTS
 	if (strstr(Core.Params, "-vkdebug")) { Msg("~ VK DEBUG x_ray.cpp: Device.Create() finished. entering LALib.OnCreate()"); xrLogger::FlushLog(); }
-#endif	
+#endif
 	LALib.OnCreate();
-	
-#ifdef VK_ENABLE_TESTS	
+
+#ifdef VK_ENABLE_TESTS
 	if (strstr(Core.Params, "-vkdebug")) { Msg("~ VK DEBUG x_ray.cpp: entering pApp = xr_new<CApplication>()"); xrLogger::FlushLog(); }
-#endif	
+#endif
 	pApp = xr_new<CApplication>();
-	
-#ifdef VK_ENABLE_TESTS	
+
+#ifdef VK_ENABLE_TESTS
 	if (strstr(Core.Params, "-vkdebug")) { Msg("~ VK DEBUG x_ray.cpp: entering NEW_INSTANCE(CLSID_GAME_PERSISTANT)"); xrLogger::FlushLog(); }
-#endif	
+#endif
 	g_pGamePersistent = (IGame_Persistent*)NEW_INSTANCE(CLSID_GAME_PERSISTANT);
-	
-#ifdef VK_ENABLE_TESTS	
+
+#ifdef VK_ENABLE_TESTS
 	if (strstr(Core.Params, "-vkdebug")) { Msg("~ VK DEBUG x_ray.cpp: allocating ISpatial_DBs"); xrLogger::FlushLog(); }
-#endif	
+#endif
 	g_SpatialSpace = xr_new<ISpatial_DB>();
 	g_SpatialSpacePhysic = xr_new<ISpatial_DB>();
 	g_SpatialSpaceLights = xr_new<ISpatial_DB>();
@@ -1041,7 +1043,7 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance,
 	// Create hash
 	u32 pathHash = path_crc32(exePath, xr_strlen(exePath));
 
-	// Create unique mutex name  
+	// Create unique mutex name
 	string256 mutexName = {};
 	xr_sprintf(mutexName, sizeof(mutexName), STALKER_PRESENCE_MUTEX"_%08x", pathHash);
 
@@ -1060,7 +1062,7 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance,
 #endif // DEDICATED_SERVER
 
 	// Title window
-	logoWindow = CreateDialog(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_STARTUP), 0, logDlgProc);
+    logoWindow = CreateDialog(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_STARTUP), 0, logDlgProc);
 
 	HWND logoPicture = GetDlgItem(logoWindow, IDC_STATIC_LOGO);
 	RECT logoRect;
@@ -1074,6 +1076,13 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance,
 	GetMonitorPosition(monX, monY);
 	int x = monX + (screenW - splashW) / 2;
 	int y = monY + (screenH - splashH) / 2;
+
+    // verdatim: set the size of the splash window to be zero when the flag "-nosplashwindow" is given
+    if (strstr(xr_strdup(GetCommandLine()), "-nosplashwindow")) {
+        splashW = int(0);
+        splashH = int(0);
+    }
+
 
 	SetWindowPos(
 		logoWindow,
@@ -1111,6 +1120,7 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance,
 
 	compute_build_id();
 	Core._initialize("xray", NULL, TRUE, fsgame[0] ? fsgame : NULL);
+	renderdoc_initialize();
 
 	InitSettings();
 	Msg(XRAY_MONOLITH_VERSION);
@@ -1281,7 +1291,7 @@ int APIENTRY WinMain(HINSTANCE hInstance,
   // Initialize LuaJIT low-memory pool FIRST, before any DLLs load and fragment
 	// the lower 2GB address space.
 	XR_EARLY_INIT();
-  
+
 	// Enable per-monitor DPI awareness so GetMonitorInfo returns real pixel sizes.
 	// Without this, monitors with different DPI scaling report wrong resolutions
 	// (e.g. a 1920x1080 secondary monitor reports 2400x1290 when primary is at 125%).
@@ -1310,7 +1320,7 @@ int APIENTRY WinMain(HINSTANCE hInstance,
 			}
 		}
 	}
-  
+
 	//DllMainOpenAL32(NULL, DLL_PROCESS_ATTACH, NULL);
 	DllMainXrCore(NULL, DLL_PROCESS_ATTACH, NULL);
 	DllMainXrPhysics(NULL, DLL_PROCESS_ATTACH, NULL);
@@ -1434,7 +1444,7 @@ void CApplication::OnEvent(EVENT E, u64 P1, u64 P2)
 	}
 	else if (E == eStart)
 	{
-		PROF_EVENT("CApplication::OnEvent: eStart");
+		PROF_EVENT("CApplication::OnEvent: eStart", PROF_CAT(Scene));
 		LPSTR op_server = LPSTR(P1);
 		LPSTR op_client = LPSTR(P2);
 		Level_Current = u32(-1);
@@ -1530,6 +1540,7 @@ void CApplication::OnEvent(EVENT E, u64 P1, u64 P2)
 
 static CTimer phase_timer;
 extern ENGINE_API BOOL g_appLoaded = FALSE;
+ENGINE_API int psLoadingScreenEarly = 0;
 //AVO: used by SPAWN_ANTIFREEZE (by alpet)
 extern ENGINE_API BOOL g_bootComplete = FALSE;
 //-AVO
@@ -1550,6 +1561,8 @@ void CApplication::LoadBegin()
 
 		if (m_pRender)
 			m_pRender->LoadBegin();
+		if (psLoadingScreenEarly)
+			m_pRender->setLevelLogo(m_loading_logo);
 #endif
 		phase_timer.Start();
 		load_stage = 0;
@@ -1562,9 +1575,14 @@ void CApplication::LoadEnd()
 	if (0 == ll_dwReference)
 	{
 		Msg("* phase time: %d ms", phase_timer.GetElapsed_ms());
-		Msg("* phase cmem: %lld K", Memory.mem_usage() / 1024);
-		Console->Execute("stat_memory");
+		if (Core.isDebug())
+		{
+			Msg("* phase cmem: %lld K", Memory.mem_usage() / 1024);
+			Console->Execute("stat_memory");
+		}
 		g_appLoaded = TRUE;
+		m_loading_logo_level[0] = 0;
+		m_loading_logo[0] = 0;
 		// DUMP_PHASE;
 	}
 }
@@ -1587,7 +1605,7 @@ void CApplication::destroy_loading_shaders()
 
 PROTECT_API void CApplication::LoadDraw()
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(UI));
 
 	if (g_appLoaded) return;
 	Device.dwFrame += 1;
@@ -1633,7 +1651,7 @@ void CApplication::LoadSwitch()
 // Sequential
 void CApplication::OnFrame()
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(GameLogic));
 
 	Engine.Event.OnFrame();
 	g_SpatialSpace->update();
@@ -1642,7 +1660,7 @@ void CApplication::OnFrame()
 
 void CApplication::Level_Append(LPCSTR folder)
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(IO));
 
 	string_path N1, N2, N3, N4;
 	strconcat(sizeof(N1), N1, folder, "level");
@@ -1665,7 +1683,7 @@ void CApplication::Level_Append(LPCSTR folder)
 
 void CApplication::Level_Scan()
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(IO));
 
 	//SECUROM_MARKER_PERFORMANCE_ON(8)
 
@@ -1690,7 +1708,7 @@ void CApplication::Level_Scan()
 
 void gen_logo_name(string_path& dest, LPCSTR level_name, int num)
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(IO));
 
 	strconcat(sizeof(dest), dest, "intro\\intro_", level_name);
 
@@ -1703,19 +1721,60 @@ void gen_logo_name(string_path& dest, LPCSTR level_name, int num)
 	xr_strcat(dest, sizeof(dest), itoa(num + 1, buff, 10));
 }
 
+void CApplication::LoadScreenSetLevelLogo(LPCSTR level_name)
+{
+	if (!psLoadingScreenEarly)
+	{
+		m_loading_logo_level[0] = 0;
+		m_loading_logo[0] = 0;
+		return;
+	}
+
+	if (!level_name || !level_name[0])
+		return;
+
+	string_path folder;
+	xr_strcpy(folder, level_name);
+	if (folder[xr_strlen(folder) - 1] != '\\')
+		xr_strcat(folder, "\\");
+	if (!stricmp(m_loading_logo_level, folder))
+		return;
+
+	xr_strcpy(m_loading_logo_level, folder);
+	m_loading_logo[0] = 0;
+	int count = 0;
+	string_path candidate, file;
+	while (true)
+	{
+		gen_logo_name(candidate, folder, count);
+		if (!FS.exist(file, "$game_textures$", candidate, ".dds"))
+			break;
+		++count;
+	}
+	if (count)
+	{
+		// Preview a cosmetic choice; Level_Set retains the original gameplay RNG draw.
+		CRandom preview_random = ::Random;
+		gen_logo_name(m_loading_logo, folder, preview_random.randI(count));
+	}
+	if (ll_dwReference && !g_dedicated_server)
+		m_pRender->setLevelLogo(m_loading_logo);
+}
+
 void CApplication::Level_Set(u32 L)
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(IO));
 
 	//SECUROM_MARKER_PERFORMANCE_ON(9)
 
 	if (L >= Levels.size()) return;
-	FS.get_path("$level$")->_set(Levels[L].folder);
 
 	static string_path path;
 
 	if (Level_Current != L)
 	{
+		// The level_load worker calls this too (IGame_Level::Load), never re-point $level$ for an unchanged level
+		FS.get_path("$level$")->_set(Levels[L].folder);
 		path[0] = 0;
 
 		Level_Current = L;
@@ -1736,9 +1795,20 @@ void CApplication::Level_Set(u32 L)
 			int num = ::Random.randI(count);
 			gen_logo_name(path, Levels[L].folder, num);
 		}
+		else if (psLoadingScreenEarly)
+			path[0] = 0;
 	}
 
-	if (path[0] && m_pRender)
+	// Keep the early image through level activation; the legacy selection above
+	// preserves RNG ordering and supports level-local artwork once $level$ changes.
+	if (psLoadingScreenEarly)
+	{
+		LPCSTR logo = path;
+		if (!stricmp(m_loading_logo_level, Levels[L].folder) && m_loading_logo[0])
+			logo = m_loading_logo;
+		m_pRender->setLevelLogo(logo);
+	}
+	else if (path[0] && m_pRender)
 		m_pRender->setLevelLogo(path);
 
 	//SECUROM_MARKER_PERFORMANCE_OFF(9)
@@ -1746,7 +1816,7 @@ void CApplication::Level_Set(u32 L)
 
 int CApplication::Level_ID(LPCSTR name, LPCSTR ver, bool bSet)
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(IO));
 
 	int result = -1;
 
@@ -1798,7 +1868,7 @@ int CApplication::Level_ID(LPCSTR name, LPCSTR ver, bool bSet)
 
 CInifile* CApplication::GetArchiveHeader(LPCSTR name, LPCSTR ver)
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(IO));
 
 	CLocatorAPI::archives_it it = FS.m_archives.begin();
 	CLocatorAPI::archives_it it_e = FS.m_archives.end();
@@ -1819,7 +1889,7 @@ CInifile* CApplication::GetArchiveHeader(LPCSTR name, LPCSTR ver)
 
 void CApplication::LoadAllArchives()
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(IO));
 
 	if (FS.load_all_unloaded_archives())
 	{

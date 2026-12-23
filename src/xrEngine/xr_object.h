@@ -161,6 +161,8 @@ public:
 	IC const CObject* H_Parent() const { return Parent; }
 	CObject* H_Root() { return Parent ? Parent->H_Root() : this; }
 	const CObject* H_Root() const { return Parent ? Parent->H_Root() : this; }
+	virtual IRenderable* renderable_Root() { return Parent ? H_Root() : nullptr; }
+	virtual u16 renderable_ObjectID() { return ID(); }
 	CObject* H_SetParent(CObject* O, bool just_before_destroy = false);
 
 	// Geometry xform
@@ -195,6 +197,7 @@ public:
 	virtual CObject* dcast_CObject() override { return this; }
 	virtual IRenderable* dcast_Renderable() override { return this; }
 	virtual Feel::Sound* dcast_FeelSound() override { return nullptr; }
+	virtual ICollidable* dcast_Collidable() override { return this; }
 
     virtual void OnChangeVisual();
 

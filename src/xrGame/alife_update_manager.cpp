@@ -69,8 +69,10 @@ CALifeUpdateManager::CALifeUpdateManager(xrServer* server, LPCSTR section) :
 	m_max_process_time = pSettings->r_s32(section, "process_time");
 	m_update_monster_factor = pSettings->r_float(section, "update_monster_factor");
 	m_objects_per_update = pSettings->r_u32(section, "objects_per_update");
+	m_scheduled_time_limit = READ_IF_EXISTS(pSettings, r_u32, section, "scheduled_time_limit", 0);
 	m_changing_level = false;
 	m_first_time = true;
+	m_switch_time = 0;
 }
 
 CALifeUpdateManager::~CALifeUpdateManager()
@@ -86,14 +88,14 @@ CALifeUpdateManager::~CALifeUpdateManager()
 
 float CALifeUpdateManager::shedule_Scale()
 {
-	return (.5f); // (schedule_min + schedule_max)*0.5f
+	return (m_scheduled_time_limit ? 0.f : .5f); // (schedule_min + schedule_max)*0.5f
 }
 
 void CALifeUpdateManager::update_switch()
 {
 	init_ef_storage();
 
-	START_PROFILE("ALife/switch")
+	START_PROFILE("ALife/switch", PROF_CAT(AI))
 		;
 		graph().level().update(CSwitchPredicate(this), Device.dwPrecacheFrame > 0);
 	STOP_PROFILE
@@ -104,7 +106,7 @@ void CALifeUpdateManager::update_scheduled(bool init_ef)
 	if (init_ef)
 		init_ef_storage();
 
-	START_PROFILE("ALife/scheduled")
+	START_PROFILE("ALife/scheduled", PROF_CAT(AI))
 		;
 		scheduled().update();
 	STOP_PROFILE
@@ -112,9 +114,15 @@ void CALifeUpdateManager::update_scheduled(bool init_ef)
 
 void CALifeUpdateManager::update()
 {
-	PROF_EVENT("AI: A-Life Update");
-	update_switch();
-	update_scheduled(false);
+	PROF_EVENT("AI: A-Life Update", PROF_CAT(AI));
+	u32 switch_interval = (_max(u32(30), u32(shedule.t_min)) + (1000 + shedule.t_max) / 2) / 2;
+	bool switch_needed = !m_scheduled_time_limit || (Device.dwTimeGlobal - m_switch_time >= switch_interval);
+	if (switch_needed)
+	{
+		m_switch_time = Device.dwTimeGlobal;
+		update_switch();
+	}
+	update_scheduled(!switch_needed);
 }
 
 void CALifeUpdateManager::shedule_Update(u32 dt)
@@ -137,19 +145,26 @@ void CALifeUpdateManager::shedule_Update(u32 dt)
 
 	m_first_time = false;
 
-	START_PROFILE("ALife/update")
+	START_PROFILE("ALife/update", PROF_CAT(AI))
 		update();
 	STOP_PROFILE
 }
 
 void CALifeUpdateManager::set_process_time(int microseconds)
 {
-	graph().set_process_time(float(microseconds) - float(microseconds) * update_monster_factor() / 1000000.f);
+	// process_time is in microseconds; the switch scan compares seconds
+	graph().set_process_time(float(microseconds) * (1.f - update_monster_factor()) / 1000000.f);
 }
 
 void CALifeUpdateManager::objects_per_update(const u32& objects_per_update)
 {
 	scheduled().objects_per_update(objects_per_update);
+}
+
+void CALifeUpdateManager::scheduled_time_limit(const u32& microseconds)
+{
+	m_scheduled_time_limit = microseconds;
+	scheduled().time_limit(float(microseconds) / 1000000.f);
 }
 
 void CALifeUpdateManager::init_ef_storage() const
@@ -194,6 +209,12 @@ bool CALifeUpdateManager::change_level(NET_Packet& net_packet)
 	net_packet.r(&graph().actor()->m_tNodeID, sizeof(graph().actor()->m_tNodeID));
 	net_packet.r_vec3(graph().actor()->o_Position);
 	net_packet.r_vec3(graph().actor()->o_Angle);
+	if (ai().game_graph().valid_vertex_id(graph().actor()->m_tGraphID))
+	{
+		const GameGraph::_LEVEL_ID destination_level =
+			ai().game_graph().vertex(graph().actor()->m_tGraphID)->level_id();
+		pApp->LoadScreenSetLevelLogo(*ai().game_graph().header().level(destination_level).name());
+	}
 
 	Level().ClientSave();
 
@@ -279,7 +300,7 @@ extern xr_task_group level_load;
 
 void CALifeUpdateManager::load(LPCSTR game_name, bool no_assert, bool new_only)
 {
-	PROF_EVENT("Load Alife Simulator");
+	PROF_EVENT("Load Alife Simulator", PROF_CAT(Scene));
 	//	g_pGamePersistent->LoadTitle		("st_loading_alife_simulator");
 	g_pGamePersistent->LoadTitle();
 
@@ -304,6 +325,7 @@ void CALifeUpdateManager::load(LPCSTR game_name, bool no_assert, bool new_only)
 #endif
 	//	g_pGamePersistent->LoadTitle		("st_server_connecting");
 	g_pGamePersistent->LoadTitle(true, g_pGameLevel->name());
+	PROF_EVENT("CALifeUpdateManager::load level_load wait", PROF_CAT(Wait));
 	level_load.wait();
 }
 
@@ -312,6 +334,7 @@ void CALifeUpdateManager::reload(LPCSTR section)
 	CALifeSimulatorBase::reload(section);
 	set_process_time((int)m_max_process_time);
 	objects_per_update(m_objects_per_update);
+	scheduled_time_limit(m_scheduled_time_limit);
 }
 
 bool CALifeUpdateManager::load_game(LPCSTR game_name, bool no_assert)
@@ -426,12 +449,33 @@ void CALifeUpdateManager::teleport_object(ALife::_OBJECT_ID id, GameGraph::_GRAP
 	}
 #endif
 
+	CSE_ALifeMonsterAbstract* monster_abstract = smart_cast<CSE_ALifeMonsterAbstract*>(object);
+	// teleport the whole online squad along with its member
+	if (object->m_bOnline && monster_abstract && monster_abstract->m_group_id != 0xffff)
+	{
+		CSE_ALifeOnlineOfflineGroup* group = smart_cast<CSE_ALifeOnlineOfflineGroup*>(objects().object(monster_abstract->m_group_id, true));
+		if (group && group->m_bOnline)
+		{
+			xr_vector<ALife::_OBJECT_ID> members;
+			for (const auto& it : group->squad_members())
+				members.push_back(it.first);
+
+			teleport_object(group->ID, game_vertex_id, level_vertex_id, position);
+			for (ALife::_OBJECT_ID member_id : members)
+				teleport_object(member_id, game_vertex_id, level_vertex_id, position);
+			return;
+		}
+	}
+
 	if (object->m_bOnline)
 		switch_offline(object);
-	graph().change(object, object->m_tGraphID, game_vertex_id);
+	// a squad member is registered via its group's graph point, not individually
+	if (monster_abstract && monster_abstract->m_group_id != 0xffff)
+		object->m_tGraphID = game_vertex_id;
+	else
+		graph().change(object, object->m_tGraphID, game_vertex_id);
 	object->m_tNodeID = level_vertex_id;
 	object->o_Position = position;
-	CSE_ALifeMonsterAbstract* monster_abstract = smart_cast<CSE_ALifeMonsterAbstract*>(object);
 	if (monster_abstract)
 		monster_abstract->m_tNextGraphID = object->m_tGraphID;
 }

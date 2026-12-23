@@ -25,7 +25,9 @@ struct HUD_SOUND_ITEM
 	                      bool hud_mode,
 	                      bool looped = false,
 	                      u8 index = u8(-1),
-						  float volume_mult = 1.f);
+						  float volume_mult = 1.f,
+						  float frequency = 1.f,
+						  float delay_mult = 1.f);
 
 	static void StopSound(HUD_SOUND_ITEM& snd);
 
@@ -67,13 +69,19 @@ struct HUD_SOUND_ITEM
 class HUD_SOUND_COLLECTION
 {
 public:
+	HUD_SOUND_COLLECTION() = default;
+	// moving keeps the items where they are, so their active sound pointers stay valid when a vector grows
+	HUD_SOUND_COLLECTION(HUD_SOUND_COLLECTION&& other) noexcept
+		: m_alias(other.m_alias), m_sound_items(std::move(other.m_sound_items))
+	{
+	}
 	~HUD_SOUND_COLLECTION();
 	shared_str m_alias; //Alundaio: For use when it's part of a layered Collection
 	xr_vector<HUD_SOUND_ITEM> m_sound_items; //Alundaio: made public
 
 	HUD_SOUND_ITEM* FindSoundItem(LPCSTR alias, bool b_assert); //AVO: made public to check if sound is loaded
 	void PlaySound(LPCSTR alias, const Fvector& position, const CObject* parent, bool hud_mode, bool looped = false,
-	               u8 index = u8(-1), float volume_mult = 1.f);
+	               u8 index = u8(-1), float volume_mult = 1.f, float frequency = 1.f, float delay_mult = 1.f);
 
 	void StopSound(LPCSTR alias);
 
@@ -86,17 +94,19 @@ public:
 //Alundaio:
 class HUD_SOUND_COLLECTION_LAYERED
 {
-	xr_vector<HUD_SOUND_COLLECTION> m_sound_items;
+	// std::vector moves layers as it grows, xalloc can only copy them
+	std::vector<HUD_SOUND_COLLECTION> m_sound_items;
 public:
 	~HUD_SOUND_COLLECTION_LAYERED();
 	HUD_SOUND_ITEM* FindSoundItem(LPCSTR alias, bool b_assert);
 	void PlaySound(LPCSTR alias, const Fvector& position, const CObject* parent, bool hud_mode, bool looped = false,
-	               u8 index = u8(-1), float volume_mult = 1.f);
+	               u8 index = u8(-1), float volume_mult = 1.f, float frequency = 1.f, float delay_mult = 1.f);
 	void StopSound(LPCSTR alias);
 	void StopAllSounds();
 	void LoadSound(LPCSTR section, LPCSTR line, LPCSTR alias, bool exclusive = false, int type = sg_SourceType);
 	void LoadSound(CInifile const* ini, LPCSTR section, LPCSTR line, LPCSTR alias, bool exclusive = false,
 	               int type = sg_SourceType);
+	void UnLoadSound(LPCSTR alias);
 	void SetPosition(LPCSTR alias, const Fvector& pos);
 	void UpdateAllSoundsPositions(const Fvector& P);
 };

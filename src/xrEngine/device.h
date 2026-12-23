@@ -8,16 +8,27 @@
 //class ENGINE_API CGammaControl;
 
 #include "pure.h"
+#include "../xrCore/xrSyncronize.h"
 //#include "hw.h"
 #include "../xrcore/ftimer.h"
 #include "stats.h"
 //#include "shader.h"
 //#include "R_Backend.h"
 
+#include "../3rd party/streamline-sdk-v2.11.1/include/sl_helpers.h"
+
 #include "../build_config_defines.h"
 
 #define VIEWPORT_NEAR  Device.ViewportNear //0.2f
 #define R_VIEWPORT_NEAR 0.005f
+
+// Shared projection volume for 3D UI icons. X/Y placement and model fitting
+// use the same height, so the value defines a coordinate system rather than
+// the final on-screen size.
+constexpr float UI_3D_ICON_ORTHO_HEIGHT = 2.f;
+constexpr float UI_3D_ICON_NEAR_PLANE = 0.01f;
+constexpr float UI_3D_ICON_FAR_PLANE = 100.f;
+constexpr float UI_3D_ICON_DISTANCE = 10.f;
 
 #define DEVICE_RESET_PRECACHE_FRAME_COUNT 10
 
@@ -50,6 +61,23 @@ public:
 	u32 clientWidth;
 	u32 clientHeight;
 
+    u32 Target_Width;
+    u32 Target_Height;
+    u32 Real_Width;
+    u32 Real_Height;
+
+    float Current_RenderScale = 1.0f;
+
+    typedef enum Upscalers
+    {
+        NONE = 0,
+        FSR = 1,
+        DLSS = 2,
+    };
+
+    sl::FrameToken* PCL_currentFrame{ 0 };
+    bool slDoPCL = false;
+
 	u32 dwPrecacheFrame;
 	BOOL b_is_Ready;
 	BOOL b_is_Active;
@@ -64,6 +92,8 @@ public:
 	u32 dwTimeDelta;
 	u32 dwTimeGlobal;
 	u32 dwTimeContinual;
+
+    Fvector2 HaltonJittering[72];
 
 	Fvector vCameraPosition;
 	Fvector vCameraDirection;
@@ -80,6 +110,10 @@ public:
 	Fmatrix mFullTransform;
 	Fmatrix mFullTransformHud;
 	Fmatrix mFullTransformCam;
+	Fmatrix mProjectCamAttached;
+	Fmatrix mProject3DIcons;
+	Fmatrix mFullTransformCamAttached;
+	Fmatrix mFullTransform3DIcons;
 
 	Fmatrix mView_prev;
 	Fmatrix mViewHud_prev;
@@ -231,10 +265,35 @@ public:
 	xr_vector<xr_delegate<void()>> seqParallelRender;
 	xr_vector<xr_delegate<void()>> seqParallelBeforRender;
 
+	// seqParallelBeforRender is filled from the particle worker thread
+	// (CParticleGroup::SItem::OnFrame) and drained on the main thread in
+	// CRenderDevice::on_idle(). Guard every access with this section.
+	// Same pattern as CEventAPI::CS and CEffect_Rain::rainCS.
+	xrCriticalSection seqParallelBeforRenderCS;
+
 	xr_delegate<void()> ParticleWorkerCallback;
 	xr_delegate<void()> ModelDefferClear;
 
 	bool isRendering;
+
+	// CPU stamps of one frame for the perf hub, written only while frame_record_on
+	// Each field has one writer, and the hub reads them after the join
+	struct FrameRecord
+	{
+		enum { task_pre_render, task_parallel_render, task_bones, task_game, task_count };
+
+		u32 frame;
+		u64 start;
+		u64 cap[2];
+		u64 present[2];
+		u64 join[2];
+		u64 task[task_count][2];
+		// Ticks the render thread spun on GPU readbacks, none block in this renderer
+		u64 wait;
+		bool presented;
+	};
+	FrameRecord frame_record;
+	bool frame_record_on;
 
 	// LuaGC
 	int LuaGCCount;
@@ -294,6 +353,7 @@ public:
 		b_hide_cursor = FALSE;
 		Timer.Start();
 		m_bNearer = FALSE;
+		frame_record_on = false;
 		
 		m_SecondViewport.SetSVPActive(false);
 		m_SecondViewport.SetSVPFrameDelay(2);
@@ -395,6 +455,10 @@ public:
 		return hud_to_world(m, mProjectHud);
 	}
 
+	Fmatrix& cam_to_world(Fmatrix& m)
+	{
+		return hud_to_world(m, mProjectCamAttached);
+	}
 	Fvector& world_to_hud(Fvector& v, const Fmatrix& p)
 	{
 		mInvView.transform_tiny(v);
@@ -480,7 +544,74 @@ public:
 		return v_res1.sub(v_res2).magnitude();
 	}
 
+    IC void Device_CalcUpscaling()
+    {
+        extern u32 ps_r_upscaler_qual_token;
+        extern int ps_ssfx_upscaler;
+
+#if RENDER == R_R4
+        extern u32 ps_r3_msaa;
+        if (ps_r3_msaa > 0)
+        {
+            Msg("! UPSCALING ERROR : MSAA is enabled.");
+            ps_ssfx_upscaler = 0;
+        }
+#else
+        return;
+#endif
+
+        /*
+            1.0f,	// DLAA/NativeAA
+            0.77f,	// Ultra Quality
+            0.666f, // Quality
+            0.58f,	// Balanced
+            0.5f,	// Performance
+            0.33f	// Ultra Performance
+        */
+
+        if (ps_ssfx_upscaler == 0)
+        {
+            Real_Width = Target_Width;
+            Real_Height = Target_Height;
+
+            Msg("- UPSCALING : Resolution [ %ix%i ] -> [ %ix%i ]", Target_Width, Target_Height, Real_Width, Real_Height);
+        }
+        else
+        {
+            float render_scale = 1.0f;
+
+            switch (ps_r_upscaler_qual_token)
+            {
+                //case 1:
+                    //render_scale = 0.77f;
+                    //break;
+            case 2: // Quality
+                render_scale = 0.666f;
+                break;
+            case 3: // Balanced
+                render_scale = 0.58f;
+                break;
+            case 4: // Performance
+                render_scale = 0.5f;
+                break;
+            case 5: // Ultra Performance
+                render_scale = 0.33f;
+                break;
+            default: // DLAA/NativeAA
+                render_scale = 1.0f;
+            }
+
+            Real_Width = Target_Width * render_scale;
+            Real_Height = Target_Height * render_scale;
+
+            Current_RenderScale = render_scale;
+
+            Msg("- UPSCALING : Resolution [ %ix%i ] -> [ %ix%i ]", Target_Width, Target_Height, Real_Width, Real_Height);
+        }
+    }
+
 public:
+	void SetStreamlineMarker(sl::PCLMarker marker);
 	void xr_stdcall on_idle();
 	bool xr_stdcall on_message(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam, LRESULT& result);
 

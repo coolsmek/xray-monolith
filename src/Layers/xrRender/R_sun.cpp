@@ -256,7 +256,7 @@ void CRender::render_sun_cascades()
 
 void CRender::render_sun_cascade(u32 cascade_ind)
 {
-	PROF_EVENT("Render Cascade");
+	PROF_EVENT("Render Cascade", PROF_CAT(Rendering));
 	light* fuckingsun = (light*)Lights.sun_adapted._get();
 	sun::cascade& cascade = m_sun_cascades[cascade_ind];
 
@@ -320,8 +320,15 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 	const float cache_margin = 0.f;
 #endif
 
+    float smapsize = float(o.smapsize);
+
+#if defined(USE_DX11)
+    if (RImplementation.o.ssfx_core)
+        smapsize = Target->rt_sun_smap_depth[cascade_ind]->dwWidth;
+#endif
+
 	{
-		PROF_EVENT("Render Cascade: Prepass");
+		PROF_EVENT("Render Cascade: Prepass", PROF_CAT(Rendering));
 
 		// calculate view-frustum bounds in world space
 		Fmatrix ex_project, ex_full, ex_full_inverse;
@@ -713,7 +720,7 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 
 			cascade.xform = cull_xform;
 
-			s32 limit = o.smapsize - 1;
+			s32 limit = smapsize - 1;
 			fuckingsun->X.D.minX = 0;
 			fuckingsun->X.D.maxX = limit;
 			fuckingsun->X.D.minY = 0;
@@ -724,7 +731,25 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 		}
 	}
 
-	// Begin SMAP-render
+#if defined(USE_DX11)
+    bool RenderSMAP = true;
+
+    if (RImplementation.o.ssfx_core)
+    {
+        if (Device.dwFrame <= m_sun_frame[cascade_ind])
+            RenderSMAP = false;
+        else
+        {
+            m_sun_frame[cascade_ind] = Device.dwFrame + ps_ssfx_sun_delay[cascade_ind];
+            m_sun_savematrix[cascade_ind] = cull_xform;
+        }
+        fuckingsun->X.D.combine = m_sun_savematrix[cascade_ind];
+    }
+
+    if (RenderSMAP)
+    {
+#endif
+	    // Begin SMAP-render
 #if defined(USE_VK)
 	const bool far_perf_cascade = ps_r2_sun_cascade_ext && cascade_ind >= u32(ps_r2_sun_cascade_cull_from);
 	static const bool s_vkRenderPerf = !!strstr(Core.Params, "-vk_render_perf");
@@ -881,9 +906,9 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 	else
 	{
 #endif
-    {
-        PROF_EVENT("Render Cascade: SMAP traverse");
-        phase = PHASE_SMAP;
+        {
+            PROF_EVENT("Render Cascade: SMAP traverse", PROF_CAT(Rendering));
+            phase = PHASE_SMAP;
 #ifdef USE_VK
 		// Drop casters smaller than N shadow-map texels in diameter
 		const float eff_map_size = stable_cascade ? (cascade.size * 2.f) : cascade.size;
@@ -892,26 +917,37 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 			: 0.f;
 		cascade.GMCascade.i_skip_lod_children = far_perf_cascade && !!ps_r2_sun_cascade_skip_far_lods;
 #endif
-        cascade.GMCascade.traverse(pOutdoorSector, cascade.cull_frustum, cascade.cull_COP, cascade.cull_xform);
-        cascade.GMCascade.r_dsgraph_capture(false, true);
-    }
+            cascade.GMCascade.traverse(pOutdoorSector, cascade.cull_frustum, cascade.cull_COP, cascade.cull_xform);
+            cascade.GMCascade.r_dsgraph_capture(false, true);
+        }
 #if defined(USE_VK)
 	if (s_vkRenderPerf) { g_vkShadowTravMs += vkShTimer.GetElapsed_sec() * 1000.f; vkShTimer.Start(); }
 #endif
 
-    // Finalize & Cleanup
-    {
-        PROF_EVENT("Render Cascade: SMAP Finalize");
-
-        fuckingsun->X.D.combine = cull_xform;
-
-        // Render shadow-map
-        //. !!! We should clip based on shrinked frustum (again)
+        // Finalize & Cleanup
         {
-            bool bDeffered_Shadows = cascade.GMCascade.RGraph.mapStaticPasses[0][0].size() || cascade.GMCascade.RGraph.mapDynamicPasses[0][0].size();
-            bool bForward_Shadows = cascade.GMCascade.RGraph.mapStaticPasses[1][0].size() || cascade.GMCascade.RGraph.mapDynamicPasses[1][0].size() || cascade.GMCascade.RGraph.mapStaticSorted.Sorted.size() || cascade.GMCascade.RGraph.mapDynamicSorted.Sorted.size();
-            if (bDeffered_Shadows || bForward_Shadows)
+            PROF_EVENT("Render Cascade: SMAP Finalize", PROF_CAT(Rendering));
+
+            fuckingsun->X.D.combine = cull_xform;
+
+            // Render shadow-map
+            //. !!! We should clip based on shrinked frustum (again)
             {
+                bool bDeffered_Shadows = cascade.GMCascade.RGraph.mapStaticPasses[0][0].size() || cascade.GMCascade.RGraph.mapDynamicPasses[0][0].size();
+                bool bForward_Shadows = cascade.GMCascade.RGraph.mapStaticPasses[1][0].size() || cascade.GMCascade.RGraph.mapDynamicPasses[1][0].size() || cascade.GMCascade.RGraph.mapStaticSorted.Sorted.size() || cascade.GMCascade.RGraph.mapDynamicSorted.Sorted.size();
+                const bool bGrassShadows = Details && Details->dtSlots && psDeviceFlags2.test(rsGrassShadow) && cascade_ind < ps_ssfx_grass_shadows.x;
+#if RENDER==R_R2
+                if (bDeffered_Shadows || bForward_Shadows || bGrassShadows)
+#else
+                if (bDeffered_Shadows || bForward_Shadows)
+#endif
+                {
+    #if defined(USE_DX10) || defined(USE_DX11)
+                    PIX_EVENT(SE_SUN_SMAP);
+    #endif
+    #if defined(USE_DX11)
+                    Target->phase_smap_direct(fuckingsun, RImplementation.o.ssfx_core ? cascade_ind : SE_SUN_FAR);
+    #else // might need to remove this #else line...
 #if defined(USE_VK)
                 // Increment 14 Pass 4: record the priority-0 caster graph on ttapi workers.
                 const u32 vkMtWorkers = vk_ShadowMTWorkerCount(cascade.GMCascade, cascade_ind);
@@ -933,31 +969,35 @@ void CRender::render_sun_cascade(u32 cascade_ind)
                 else
                     cascade.GMCascade.r_dsgraph_render_graph(0);
 #else
-                Target->phase_smap_direct(fuckingsun, SE_SUN_FAR);
-                RCache.set_xform_world(Fidentity);
-                RCache.set_xform_view(Fidentity);
-                RCache.set_xform_project(fuckingsun->X.D.combine);
-                cascade.GMCascade.r_dsgraph_render_graph(0);
+                    Target->phase_smap_direct(fuckingsun, SE_SUN_FAR);
+    #endif
+                    RCache.set_xform_world(Fidentity);
+                    RCache.set_xform_view(Fidentity);
+                    RCache.set_xform_project(fuckingsun->X.D.combine);
+                    cascade.GMCascade.r_dsgraph_render_graph(0);
 #endif
 
-                if (psDeviceFlags2.test(rsGrassShadow) && cascade_ind <= ps_ssfx_grass_shadows.x)
-                {
-                    VK_SH_PERF(g_vkShadowGrassMs);
-                    Details->fade_distance = dm_fade * dm_fade * ps_ssfx_grass_shadows.y;
-                    Details->Render();
-                }
+                    if (bGrassShadows)
+                    {
+                    VK_SH_PERF(g_vkShadowGrassMs); // guard with an #if defined(USE_VK)?
+    #if defined(USE_DX10) || defined(USE_DX11)
+                        PIX_EVENT(SE_SUN_SMAP_GRASS);
+    #endif
+                        Details->fade_distance = dm_fade * dm_fade * ps_ssfx_grass_shadows.y;
+                        Details->Render();
+                    }
 
-                fuckingsun->X.D.transluent = FALSE;
+                    fuckingsun->X.D.transluent = FALSE;
 #ifdef USE_VK
                 if (bForward_Shadows && !(far_perf_cascade && ps_r2_sun_cascade_skip_tsh))
 #else
-                if (bForward_Shadows)
+                    if (bForward_Shadows)
 #endif
-                {
+                    {
                     VK_SH_PERF(g_vkShadowTshMs);
                     fuckingsun->X.D.transluent = TRUE;
                     Target->phase_smap_direct_tsh(fuckingsun, SE_SUN_FAR);
-                    cascade.GMCascade.r_dsgraph_render_graph(1);			// normal level, secondary priority 
+                    cascade.GMCascade.r_dsgraph_render_graph(1);			// normal level, secondary priority
                     cascade.GMCascade.r_dsgraph_render_sorted();			// strict-sorted geoms
                 }
             }
@@ -965,13 +1005,17 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 
         // End SMAP-render
     }
+#if defined(USE_DX11)
+    }
+#endif
+
 #if defined(USE_VK)
 	if (s_vkRenderPerf) g_vkShadowRecMs += vkShTimer.GetElapsed_sec() * 1000.f;
 	}
 #endif
 
 	// Accumulate
-	PROF_EVENT("Render Cascade: Accumulate");
+	PROF_EVENT("Render Cascade: Accumulate", PROF_CAT(Rendering));
 	Target->phase_accumulator();
 
 #if defined(USE_DX10) || defined(USE_DX11)

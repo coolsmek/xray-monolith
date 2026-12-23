@@ -19,6 +19,9 @@
 #include "script_ini_file.h"
 #include "script_sound_info.h"
 #include "script_monster_hit_info.h"
+#include "script_monster_enemy_info.h"
+#include "script_monster_home_info.h"
+#include "script_monster_movement_info.h"
 #include "script_entity_action.h"
 #include "action_planner.h"
 //#include "../xrphysics/PhysicsShell.h"
@@ -105,10 +108,17 @@ class_<CScriptGameObject> script_register_game_object1(class_<CScriptGameObject>
 		.def("mass", &CScriptGameObject::Mass)
 		.def("cost", SAFE_WRAP(&CScriptGameObject::Cost))
 		.def("condition", SAFE_WRAP(&CScriptGameObject::GetCondition))
+		.def("get_inv_grid_rect", SAFE_WRAP(&CScriptGameObject::GetInvGridRect))
+		.def("get_upgr_icon_rect", SAFE_WRAP(&CScriptGameObject::GetUpgrIconRect))
 		.def("set_condition", SAFE_WRAP(&CScriptGameObject::SetCondition))
 		.def("power_critical", SAFE_WRAP(&CScriptGameObject::GetPowerCritical))
 		.def("psy_factor", SAFE_WRAP(&CScriptGameObject::GetPsyFactor))
 		.def("set_psy_factor", SAFE_WRAP(&CScriptGameObject::SetPsyFactor))
+
+        // Added by Ncenka - allow to change PDA brightness
+        .def("SetPdaBrightness", SAFE_WRAP(&CScriptGameObject::SetPdaBrightness))
+        .def("GetPdaBrightness", SAFE_WRAP(&CScriptGameObject::GetPdaBrightness))
+        .def("ResetPdaBrightness", SAFE_WRAP(&CScriptGameObject::ResetPdaBrightness))
 
 		// Added by Ncenka - allow turn on/off devices
 		.def("is_device_enabled", SAFE_WRAP(&CScriptGameObject::IsDeviceEnabled))
@@ -118,6 +128,7 @@ class_<CScriptGameObject> script_register_game_object1(class_<CScriptGameObject>
 		//		.def("armor",						&CScriptGameObject::Armor)
 		.def("max_health", &CScriptGameObject::MaxHealth)
 		.def("accuracy", &CScriptGameObject::Accuracy)
+		.def("game_death_time", SAFE_WRAP(&CScriptGameObject::GameDeathTime))
 		.def("alive", SAFE_WRAP(&CScriptGameObject::Alive))
 		.def("team", &CScriptGameObject::Team)
 		.def("squad", &CScriptGameObject::Squad)
@@ -216,11 +227,15 @@ class_<CScriptGameObject> script_register_game_object1(class_<CScriptGameObject>
 		.def("memory_position", SAFE_WRAP(&CScriptGameObject::memory_position))
 		.def("best_weapon", SAFE_WRAP(&CScriptGameObject::best_weapon))
 		.def("explode", SAFE_WRAP(&CScriptGameObject::explode))
+		.def("set_initiator", SAFE_WRAP(&CScriptGameObject::set_initiator))
 		.def("get_enemy", SAFE_WRAP(&CScriptGameObject::GetEnemy))
 		.def("get_corpse", SAFE_WRAP(&CScriptGameObject::GetCorpse))
 		.def("get_enemy_strength", &CScriptGameObject::GetEnemyStrength)
 		.def("get_sound_info", SAFE_WRAP(&CScriptGameObject::GetSoundInfo))
 		.def("get_monster_hit_info", SAFE_WRAP(&CScriptGameObject::GetMonsterHitInfo))
+		.def("get_monster_enemy_info", SAFE_WRAP(&CScriptGameObject::GetMonsterEnemyInfo))
+		.def("get_monster_home_info", SAFE_WRAP(&CScriptGameObject::GetMonsterHomeInfo))
+		.def("get_monster_movement_info", SAFE_WRAP(&CScriptGameObject::GetMonsterMovementInfo))
 		.def("bind_object", SAFE_WRAP(&CScriptGameObject::bind_object), adopt<2>())
 		.def("motivation_action_manager", &script_action_planner)
 
@@ -235,6 +250,8 @@ class_<CScriptGameObject> script_register_game_object1(class_<CScriptGameObject>
 		// burer
 		.def("burer_set_force_gravi_attack", &CScriptGameObject::burer_set_force_gravi_attack)
 		.def("burer_get_force_gravi_attack", &CScriptGameObject::burer_get_force_gravi_attack)
+		.def("burer_set_request_gravi_attack", &CScriptGameObject::burer_set_request_gravi_attack)
+		.def("burer_get_request_gravi_attack", &CScriptGameObject::burer_get_request_gravi_attack)
 
 		// poltergeist
 		.def("poltergeist_set_actor_ignore", &CScriptGameObject::poltergeist_set_actor_ignore)
@@ -242,6 +259,10 @@ class_<CScriptGameObject> script_register_game_object1(class_<CScriptGameObject>
 
 		// bloodsucker
 		.def("force_visibility_state", SAFE_WRAP(&CScriptGameObject::force_visibility_state))
+		.def("bloodsucker_set_force_vampire", SAFE_WRAP(&CScriptGameObject::bloodsucker_set_force_vampire))
+		.def("bloodsucker_get_force_vampire", SAFE_WRAP(&CScriptGameObject::bloodsucker_get_force_vampire))
+		.def("bloodsucker_set_veto_vampire", SAFE_WRAP(&CScriptGameObject::bloodsucker_set_veto_vampire))
+		.def("bloodsucker_get_veto_vampire", SAFE_WRAP(&CScriptGameObject::bloodsucker_get_veto_vampire))
 		.def("get_visibility_state", SAFE_WRAP(&CScriptGameObject::get_visibility_state))
 		.def("force_stand_sleep_animation", SAFE_WRAP(&CScriptGameObject::force_stand_sleep_animation))
 		.def("release_stand_sleep_animation", SAFE_WRAP(&CScriptGameObject::release_stand_sleep_animation))
@@ -266,6 +287,9 @@ class_<CScriptGameObject> script_register_game_object1(class_<CScriptGameObject>
 		.def("can_script_capture", &CScriptGameObject::can_script_capture)
 		.def("set_custom_panic_threshold", &CScriptGameObject::set_custom_panic_threshold)
 		.def("set_default_panic_threshold", &CScriptGameObject::set_default_panic_threshold)
+		.def("set_monster_melee_strike", SAFE_WRAP(&CScriptGameObject::set_monster_melee_strike))
+		.def("set_max_hear_dist", SAFE_WRAP(&CScriptGameObject::set_max_hear_dist))
+		.def("restore_max_hear_dist", SAFE_WRAP(&CScriptGameObject::restore_max_hear_dist))
 
 		// inventory owner
 		.def("get_current_outfit", SAFE_WRAP(&CScriptGameObject::GetCurrentOutfit))
@@ -317,6 +341,7 @@ class_<CScriptGameObject> script_register_game_object1(class_<CScriptGameObject>
 		.def("clear_animations", SAFE_WRAP(&CScriptGameObject::clear_animations))
 		.def("animation_count", SAFE_WRAP(&CScriptGameObject::animation_count))
 		.def("animation_slot", SAFE_WRAP(&CScriptGameObject::animation_slot))
+		.def("get_motion_length", SAFE_WRAP(&CScriptGameObject::get_motion_length))
 
 		.def("ignore_monster_threshold", SAFE_WRAP(&CScriptGameObject::set_ignore_monster_threshold))
 		.def("restore_ignore_monster_threshold", SAFE_WRAP(&CScriptGameObject::restore_ignore_monster_threshold))
@@ -340,6 +365,7 @@ class_<CScriptGameObject> script_register_game_object1(class_<CScriptGameObject>
 		.def("set_actor_direction", (void (CScriptGameObject::*)(float, float))& CScriptGameObject::SetActorDirection)
 		.def("set_actor_direction", (void (CScriptGameObject::*)(float, float, float))& CScriptGameObject::SetActorDirection)
 		.def("set_actor_direction", (void (CScriptGameObject::*)(const Fvector&))&CScriptGameObject::SetActorDirection)
+		.def("get_actor_direction", &CScriptGameObject::GetActorDirection)
 
 		.def("disable_hit_marks", (void (CScriptGameObject::*)(bool))&CScriptGameObject::DisableHitMarks)
 		.def("disable_hit_marks", (bool (CScriptGameObject::*)() const)&CScriptGameObject::DisableHitMarks)
@@ -460,5 +486,7 @@ class_<CScriptGameObject> script_register_game_object1(class_<CScriptGameObject>
 
 		.def("g_fireParams", SAFE_WRAP(&CScriptGameObject::g_fireParams))
 
-		.def("reload_weapon", &CScriptGameObject::reload_weapon);
+		.def("reload_weapon", &CScriptGameObject::reload_weapon)
+		.def("is_pending", &CScriptGameObject::IsPending)
+		.def("set_pending", &CScriptGameObject::SetPending);
 }

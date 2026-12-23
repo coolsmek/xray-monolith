@@ -2,7 +2,8 @@
 #include "MainMenu.h"
 #include "UI/UIDialogWnd.h"
 #include "ui/UIMessageBoxEx.h"
-#include "ui/UIStatic.h"
+#include "UI3dStatic.h"
+// #include "ui/UIStatic.h" // from dev/rvk
 #include "../xrEngine/xr_IOConsole.h"
 #include "../xrEngine/IGame_Level.h"
 #include "../xrEngine/CameraManager.h"
@@ -432,6 +433,12 @@ bool CMainMenu::OnRenderPPUI_query()
 	return IsActive() && !m_Flags.test(flGameSaveScreenshot) && b_shniaganeed_pp;
 }
 
+CUIDialogWnd* CMainMenu::ModalOverStartDialog()
+{
+	CUIDialogWnd* tir = TopInputReceiver();
+	return (tir && tir != m_startDialog) ? tir : NULL;
+}
+
 
 extern void draw_wnds_rects();
 extern bool use_reshade;
@@ -442,20 +449,35 @@ void CMainMenu::OnRender()
 	if (m_Flags.test(flGameSaveScreenshot))
 		return;
 
-	if (g_pGameLevel)
-		Render->Calculate();
+	// The world render between the two keeps its own top level scope
+	{
+		RENDER_SCOPE(ui_main_menu);
+		if (g_pGameLevel)
+			Render->Calculate();
 
-	if (use_reshade)
-		render_reshade_effects();
+		if (use_reshade)
+			render_reshade_effects();
+	}
 
+	const bool render_pp_ui = OnRenderPPUI_query();
+	if (render_pp_ui)
+    CUI3dStatic::PrepareAtlas();
 	Render->Render();
 
-	if (!OnRenderPPUI_query())
+	if (!render_pp_ui)
 	{
+		RENDER_SCOPE(ui_main_menu);
+		CUI3dStatic::PrepareAtlas();
 		DoRenderDialogs();
-		UI().RenderFont();
-		draw_wnds_rects();
 	}
+	else if (CUIDialogWnd* modal = ModalOverStartDialog())
+	{
+		if (modal->IsShown())
+			modal->Draw();
+	}
+
+	UI().RenderFont();
+	draw_wnds_rects();
 }
 
 void CMainMenu::OnRenderPPUI_main()
@@ -472,7 +494,7 @@ void CMainMenu::OnRenderPPUI_main()
 
 	if (OnRenderPPUI_query())
 	{
-		DoRenderDialogs();
+		DoRenderDialogs(ModalOverStartDialog());
 		UI().RenderFont();
 	}
 
@@ -675,7 +697,7 @@ void CMainMenu::OnDownloadPatch(CUIWindow*, void*)
 	//	m_sPatchFileName = fname;
 	//}
 	//else
-	//	m_sPatchFileName.printf	("downloads\\%s", FileName);	
+	//	m_sPatchFileName.printf	("downloads\\%s", FileName);
 	//
 	//m_sPDProgress.IsInProgress	= true;
 	//m_sPDProgress.Progress		= 0;
@@ -826,7 +848,7 @@ bool CMainMenu::IsCDKeyIsValid()
 	//		m_pGameSpyFull->GetGameSpyHTTP()->xrGS_GetGameID(&GameID, i);
 	//		if (VerifyClientCheck(CDKey, unsigned short (GameID)) == 1)
 	//			return true;
-	//	};	
+	//	};
 	//	return false;
 }
 
@@ -874,7 +896,7 @@ LPCSTR CMainMenu::GetPlayerName()
 {
 	m_player_name = "Stalker";
 	//gamespy_gp::login_manager* l_mngr		= GetLoginMngr();
-	//gamespy_gp::profile const * tmp_prof	= l_mngr ? 
+	//gamespy_gp::profile const * tmp_prof	= l_mngr ?
 	//	l_mngr->get_current_profile() : NULL;
 
 	//if (tmp_prof)

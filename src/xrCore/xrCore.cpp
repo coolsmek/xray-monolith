@@ -44,6 +44,10 @@ void xrCore::_initialize(LPCSTR _ApplicationName, xrLogger::LogCallback cb, BOOL
 	xr_strcpy(ApplicationName, _ApplicationName);
 	if (0 == init_counter)
 	{
+#if XRCORE_PROFILER == PROFILER_OPTICK
+		// Keeps the worker wrappers from registering the main thread as a worker when it runs pool tasks before the first frame
+		::xrProfiler::MainThread();
+#endif
 #ifdef XRCORE_STATIC
 		_clear87();
 		_control87(_PC_53, MCW_PC);
@@ -125,6 +129,9 @@ void xrCore::_initialize(LPCSTR _ApplicationName, xrLogger::LogCallback cb, BOOL
 		cmdlineTxt.close();
 
 		xrParams::LoadParams();
+		// Apply after commandline.txt is parsed, before filesystem/game workers
+		// start. Process affinity also constrains the existing log thread.
+		CPU::ApplyAffinity(CPU::ID, Core.ParamsData.test(ECoreParams::no_cpu_affinity));
 	}
 	if (init_fs)
 	{

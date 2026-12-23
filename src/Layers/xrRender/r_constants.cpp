@@ -11,6 +11,7 @@
 #include "r_constants.h"
 
 #include "../xrRender/dxRenderDeviceRender.h"
+#include "../../xrEngine/shader_bus.h"
 
 // pool
 //.static	poolSS<R_constant,512>			g_constant_allocator;
@@ -25,9 +26,9 @@ R_constant_table::~R_constant_table()
 }
 
 
-void R_constant_table::fatal(LPCSTR S)
+void R_constant_table::fatal(LPCSTR S, LPCSTR name)
 {
-	FATAL(S);
+	//Debug.fatal(DEBUG_INFO, "%s (constant '%s')", S, name);
 }
 
 void R_constant_table::_copy(const R_constant_table& Other)
@@ -52,8 +53,6 @@ IC bool p_sort_constants(const ref_constant& C1, const ref_constant& C2) noexcep
 
 R_constant* R_constant_table::get(LPCSTR S)
 {
-	PROF_EVENT("R_constant_table::get LPCSTR");
-
     // demonized: make shared_str and use override, str most likely already exists, faster
     shared_str s(S);
     return get(s);
@@ -61,7 +60,6 @@ R_constant* R_constant_table::get(LPCSTR S)
 
 R_constant* R_constant_table::get(shared_str& S)
 {
-	PROF_EVENT("R_constant_table::get shared_str");
 	// demonized: use lower_bound for shared_str search, sorted by pointer
 	// NOTE: the table is sorted by shared_str POINTER order (p_sort_constants),
 	// but a freshly-created query shared_str has an unrelated pointer, so a
@@ -118,7 +116,7 @@ BOOL R_constant_table::parse(void* _desc, u32 destination)
 							break;
 						default:
 							Msg("Invalid matrix dimension:%dx%d in constant %s", it->RegisterCount, T->Columns, name);
-							fatal("MATRIX_ROWS: unsupported number of RegisterCount");
+							fatal("MATRIX_ROWS: unsupported number of RegisterCount", name);
 							break;
 						}
 						break;
@@ -126,21 +124,21 @@ BOOL R_constant_table::parse(void* _desc, u32 destination)
 						VERIFY(4 == it->RegisterCount);
 						break;
 					default:
-						fatal("MATRIX_ROWS: unsupported number of Rows");
+						fatal("MATRIX_ROWS: unsupported number of Rows", name);
 						break;
 					}
 					break;
 				default:
-					fatal("MATRIX_ROWS: unsupported number of Columns");
+					fatal("MATRIX_ROWS: unsupported number of Columns", name);
 					break;
 				}
 			}
 			break;
 		case D3DXPC_MATRIX_COLUMNS:
-			fatal("Pclass MATRIX_COLUMNS unsupported");
+			fatal("Pclass MATRIX_COLUMNS unsupported", name);
 			break;
 		case D3DXPC_STRUCT:
-			fatal("Pclass D3DXPC_STRUCT unsupported");
+			fatal("Pclass D3DXPC_STRUCT unsupported", name);
 			break;
 		case D3DXPC_OBJECT:
 			{
@@ -177,7 +175,7 @@ BOOL R_constant_table::parse(void* _desc, u32 destination)
 					}
 					break;
 				default:
-					fatal("Pclass D3DXPC_OBJECT - object isn't of 'sampler' type");
+					fatal("Pclass D3DXPC_OBJECT - object isn't of 'sampler' type", name);
 					break;
 				}
 			}
@@ -200,6 +198,7 @@ BOOL R_constant_table::parse(void* _desc, u32 destination)
 			R_constant_load& L = (destination & 1) ? C->ps : C->vs;
 			L.index = r_index;
 			L.cls = r_type;
+			L.size = it->RegisterCount * 16;
 			table.push_back(C);
 		}
 		else
@@ -209,6 +208,7 @@ BOOL R_constant_table::parse(void* _desc, u32 destination)
 			R_constant_load& L = (destination & 1) ? C->ps : C->vs;
 			L.index = r_index;
 			L.cls = r_type;
+			L.size = it->RegisterCount * 16;
 		}
 	}
 	std::sort(table.begin(), table.end(), p_sort_constants);
@@ -246,18 +246,38 @@ void R_constant_table::merge(R_constant_table* T)
 #	endif
 #endif
 			C->samp = src->samp;
+			C->dimension = src->dimension;
+			C->return_type = src->return_type;
+			C->components = src->components;
+			C->used = src->used;
 			table_tmp.push_back(C);
 		}
 		else
 		{
+			// a bus lane keeps the stage merged first and skips a stage that disagrees or reads it as a texture again
+			if (0 == strncmp(C->name.c_str(), "bus_", 4))
+			{
+				if (C->destination & src->destination & RC_dest_sampler)
+				{
+					ShaderBus::refuse(C->name.c_str(), "is read in more than one shader stage of a pass, only the first stage binds it");
+					continue;
+				}
+				if (C->type != src->type)
+				{
+					ShaderBus::refuse(C->name.c_str(), "has a different type in another shader stage, stages that differ from the first one read are skipped");
+					continue;
+				}
+			}
 			VERIFY2(!(C->destination&src->destination&RC_dest_sampler),
 			        "Can't have samplers or textures with the same name for PS, VS and GS.");
 			C->destination |= src->destination;
+			C->used |= src->used;
 			VERIFY(C->type == src->type);
 			R_constant_load& sL = src->get_load(src->destination);
 			R_constant_load& dL = C->get_load(src->destination);
 			dL.index = sL.index;
 			dL.cls = sL.cls;
+			dL.size = sL.size;
 		}
 	}
 

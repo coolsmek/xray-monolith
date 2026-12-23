@@ -12,6 +12,7 @@
 
 #include "../../xrEngine/igame_persistent.h"
 #include "../../xrEngine/environment.h"
+#include "../../xrEngine/shader_bus.h"
 
 #include "dxRenderDeviceRender.h"
 
@@ -461,6 +462,17 @@ static class s3ds_param_4 : public R_constant_setup
 	}
 }    s3ds_param_4;
 
+// Reflex Sights
+extern Fvector4 ps_reflex_param;
+
+static class reflex_param : public R_constant_setup
+{
+	virtual void setup(R_constant* C)
+	{
+		RCache.set_c(C, ps_reflex_param.x, ps_reflex_param.y, ps_reflex_param.z, ps_reflex_param.w);
+	}
+}    reflex_param;
+
 //--DSR-- SilencerOverheat_start
 static class cl_silencer_glowing : public R_constant_setup
 {
@@ -853,6 +865,15 @@ static class cl_near_far_plane : public R_constant_setup
 } binder_near_far_plane;
 
 // Screen Space Shaders Stuff
+extern Fvector4 ps_ssfx_flowmap_setup;
+extern Fvector4 ps_ssfx_ice;
+extern Fvector4 ps_ssfx_ice_color_close;
+extern Fvector3 ps_ssfx_ice_color_far;
+
+extern Fvector4 ps_ssfx_dev_1;
+extern Fvector4 ps_ssfx_dev_2;
+extern Fvector4 ps_ssfx_dev_3;
+
 extern Fvector4 ps_ssfx_floravariation;
 extern Fvector4 ps_ssfx_fog;
 extern Fvector4 ps_ssfx_motionblur;
@@ -1263,26 +1284,40 @@ static class ssfx_jitter : public R_constant_setup
 {
 	virtual void setup(R_constant* C)
 	{
-		float JitterX = 0;
-		float JitterY = 0;
+        Fvector2 Jitter = {0,0}, Jitter_Prev = {0,0};
 
 #if defined(USE_DX11)
-		if (ps_ssfx_taa.x > 0 && RImplementation.o.ssfx_taa)
+		if (ps_ssfx_upscaler > 0)
 		{
-			static Fvector2 TAA_Offset[4] = 
-			{
-				{  0.0f, -1.0f },
-				{ -1.0f,  0.0f },
-				{  1.0f,  0.0f },
-				{  0.0f,  1.0f }
-			};
+			Jitter.x = (Device.HaltonJittering[Device.dwFrame % 72].x * 2) / Device.Real_Width;
+			Jitter.y = (Device.HaltonJittering[Device.dwFrame % 72].y * 2) / Device.Real_Height;
 
-			JitterX = TAA_Offset[ Device.dwFrame % 4 ].x / Device.dwWidth;
-			JitterY = TAA_Offset[ Device.dwFrame % 4 ].y / Device.dwHeight;
+            Jitter_Prev.x = (Device.HaltonJittering[(Device.dwFrame - 1) % 72].x * 2) / Device.Real_Width;
+            Jitter_Prev.y = (Device.HaltonJittering[(Device.dwFrame - 1) % 72].y * 2) / Device.Real_Height;
 		}
+		else
+		{
+			if ((ps_ssfx_taa.x > 0 && RImplementation.o.ssfx_taa))
+			{
+				static Fvector2 TAA_Offset[4] =
+				{
+					{  0.0f, -1.0f },
+					{ -1.0f,  0.0f },
+					{  1.0f,  0.0f },
+					{  0.0f,  1.0f }
+				};
+
+				Jitter.x = (TAA_Offset[ Device.dwFrame % 4 ].x / Device.dwWidth) * ps_ssfx_taa.y;
+				Jitter.y = (TAA_Offset[ Device.dwFrame % 4 ].y / Device.dwHeight) * ps_ssfx_taa.y;
+
+                Jitter_Prev.x = (TAA_Offset[(Device.dwFrame - 1) % 4].x / Device.dwWidth) * ps_ssfx_taa.y;
+                Jitter_Prev.y = (TAA_Offset[(Device.dwFrame - 1) % 4].y / Device.dwHeight) * ps_ssfx_taa.y;
+            }
+		}
+
 #endif
 
-		RCache.set_c(C, JitterX * ps_ssfx_taa.y, JitterY * ps_ssfx_taa.y, ps_ssfx_taa.x, ps_ssfx_taa.w);
+		RCache.set_c(C, Jitter.x, Jitter.y, Jitter_Prev.x, Jitter_Prev.y);
 
 	}
 }    ssfx_jitter;
@@ -1291,7 +1326,7 @@ static class ssfx_fTimeDelta : public R_constant_setup
 {
 	virtual void setup(R_constant* C)
 	{
-		RCache.set_c(C, Device.fTimeDelta, 0, 0, 0);
+		RCache.set_c(C, Device.fTimeDelta, (float)Device.dwFrame, 0, 0);
 	}
 }    ssfx_fTimeDelta;
 
@@ -1318,6 +1353,80 @@ static class ssfx_floravariation : public R_constant_setup
 		RCache.set_c(C, ps_ssfx_floravariation);
 	}
 }    ssfx_floravariation;
+
+static class ssfx_smap_res : public R_constant_setup
+{
+	virtual void setup(R_constant* C)
+	{
+#if defined(USE_DX11)
+		RCache.set_c(C, RImplementation.o.smapsize, 0,0,0);
+#endif
+	}
+}    ssfx_smap_res;
+
+static class ssfx_ice : public R_constant_setup
+{
+	virtual void setup(R_constant* C)
+	{
+		RCache.set_c(C, ps_ssfx_ice);
+	}
+}    ssfx_ice;
+
+static class ssfx_ice_color_close : public R_constant_setup
+{
+	virtual void setup(R_constant* C)
+	{
+		RCache.set_c(C, ps_ssfx_ice_color_close );
+	}
+}    ssfx_ice_color_close;
+
+static class ssfx_ice_color_far : public R_constant_setup
+{
+	virtual void setup(R_constant* C)
+	{
+		RCache.set_c(C, ps_ssfx_ice_color_far.x, ps_ssfx_ice_color_far.y, ps_ssfx_ice_color_far.z, 1);
+	}
+}    ssfx_ice_color_far;
+
+static class ssfx_flowmap_setup : public R_constant_setup
+{
+	virtual void setup(R_constant* C)
+	{
+		RCache.set_c(C, ps_ssfx_flowmap_setup);
+	}
+}    ssfx_flowmap_setup;
+
+static class cl_screen_res_real : public R_constant_setup
+{
+    virtual void setup(R_constant* C)
+    {
+        RCache.set_c(C, (float)RDEVICE.Real_Width, (float)RDEVICE.Real_Height, 1.0f / (float)RDEVICE.Real_Width,
+            1.0f / (float)RDEVICE.Real_Height);
+    }
+}    binder_screen_res_real;
+
+static class ssfx_upscaling_setup : public R_constant_setup
+{
+    virtual void setup(R_constant* C)
+    {
+        RCache.set_c(C, ps_ssfx_upscaler, Device.Current_RenderScale, ps_ssfx_taa.x, 0 ); // 0 NO - 1 FSR - 2 DLSS
+    }
+}    binder_ssfx_upscaling_setup;
+
+static class ssfx_dev_1 : public R_constant_setup
+{
+    virtual void setup(R_constant* C) { RCache.set_c(C, ps_ssfx_dev_1); }
+}    ssfx_dev_1;
+
+static class ssfx_dev_2 : public R_constant_setup
+{
+    virtual void setup(R_constant* C) { RCache.set_c(C, ps_ssfx_dev_2); }
+}    ssfx_dev_2;
+
+static class ssfx_dev_3 : public R_constant_setup
+{
+    virtual void setup(R_constant* C) { RCache.set_c(C, ps_ssfx_dev_3); }
+}    ssfx_dev_3;
 
 /* --- HDR10 parameters --- */
 extern float ps_r4_hdr10_whitepoint_nits;
@@ -1461,6 +1570,115 @@ static class vignette_control : public R_constant_setup
 	}
 } vignette_control;
 
+class bus_binder : public R_constant_setup
+{
+	ShaderBus::lane* lane;
+
+public:
+	bus_binder(ShaderBus::lane* l) : lane(l)
+	{
+	}
+
+	virtual void setup(R_constant* C)
+	{
+		lane->bound_frame = Device.dwFrame;
+		RCache.set_c(C, lane->bound.x, lane->bound.y, lane->bound.z, lane->bound.w);
+	}
+};
+
+// one binder per lane so the pass table dedup, which compares handler pointers, still matches
+static xr_vector<bus_binder*> bus_binders;
+
+// writes the lane's value on a table switch, each drawn object then writes its own
+class bus_object_binder : public R_constant_setup
+{
+	ShaderBus::lane* lane;
+
+public:
+	bus_object_binder(ShaderBus::lane* l) : lane(l)
+	{
+	}
+
+	virtual void setup(R_constant* C)
+	{
+		lane->bound_frame = Device.dwFrame;
+		RCache.bus_object.map(C, lane);
+	}
+};
+
+static xr_vector<bus_object_binder*> bus_object_binders;
+
+#if defined(USE_DX10) || defined(USE_DX11)
+// copies every bound row, the setter zeroes declared rows past the last one set
+class bus_row_binder : public R_constant_setup
+{
+	ShaderBus::lane* lane;
+
+public:
+	bus_row_binder(ShaderBus::lane* l) : lane(l)
+	{
+	}
+
+	virtual void setup(R_constant* C)
+	{
+		lane->bound_frame = Device.dwFrame;
+		if (lane->rows_bound.empty())
+			RCache.set_c_bytes(C, &lane->bound, sizeof(Fvector4));
+		else
+			RCache.set_c_bytes(C, &lane->rows_bound.front(), u32(lane->rows_bound.size() * sizeof(Fvector4)));
+	}
+};
+
+static xr_vector<bus_row_binder*> bus_row_binders;
+#endif
+
+static const u32 bus_stages[] = { RC_dest_pixel, RC_dest_vertex, RC_dest_geometry, RC_dest_hull, RC_dest_domain, RC_dest_compute };
+
+// declared size in 16 byte rows, the largest over every stage
+static u32 bus_rows(R_constant* C)
+{
+	u32 rows = 1;
+	for (u32 i = 0; i < sizeof(bus_stages) / sizeof(bus_stages[0]); ++i)
+		if (C->destination & bus_stages[i])
+			rows = _max(rows, (C->get_load(bus_stages[i]).size + 15) / 16);
+	return rows;
+}
+
+// the vector binder serves a constant only where every stage declares one float to float4
+static bool bus_fits_vector(R_constant* C)
+{
+	for (u32 i = 0; i < sizeof(bus_stages) / sizeof(bus_stages[0]); ++i)
+	{
+		if (!(C->destination & bus_stages[i]))
+			continue;
+
+		const R_constant_load& L = C->get_load(bus_stages[i]);
+		if (L.cls != RC_1x1 && L.cls != RC_1x2 && L.cls != RC_1x3 && L.cls != RC_1x4)
+			return false;
+		if (L.size > sizeof(Fvector4))
+			return false;
+	}
+	return true;
+}
+
+#if defined(USE_DX10) || defined(USE_DX11)
+void bus_alias(LPSTR out, u32 size, LPCSTR id, bool buffer, bool uint_rows);
+
+// a slot past its stage's texture count would write past the backend's per-stage arrays
+bool bus_slot_fits(u32 slot)
+{
+	if (slot < CTexture::rstVertex)
+		return slot < CBackend::mtMaxPixelShaderTextures;
+	if (slot < CTexture::rstGeometry)
+		return slot - CTexture::rstVertex < CBackend::mtMaxVertexShaderTextures;
+#ifdef USE_DX11
+	if (slot >= CTexture::rstCompute)
+		return slot - CTexture::rstCompute < CBackend::mtMaxComputeShaderTextures;
+#endif
+	return (slot - CTexture::rstGeometry) % 256 < CBackend::mtMaxGeometryShaderTextures;
+}
+#endif
+
 // Standart constant-binding
 void CBlender_Compile::SetMapping()
 {
@@ -1560,7 +1778,20 @@ void CBlender_Compile::SetMapping()
 	// PDA
 	r_Constant("pda_params", &binder_pda_params);
 
-	// Screen Space Shaders	
+	// Screen Space Shaders
+    r_Constant("ssfx_dev_1", &ssfx_dev_1);
+    r_Constant("ssfx_dev_2", &ssfx_dev_2);
+    r_Constant("ssfx_dev_3", &ssfx_dev_3);
+
+    r_Constant("ssfx_upscaling_setup", &binder_ssfx_upscaling_setup);
+    r_Constant("screen_res_real", &binder_screen_res_real);
+
+	r_Constant("ssfx_flowmap_setup", &ssfx_flowmap_setup);
+	r_Constant("ssfx_ice", &ssfx_ice);
+	r_Constant("ssfx_ice_color_close", &ssfx_ice_color_close);
+	r_Constant("ssfx_ice_color_far", &ssfx_ice_color_far);
+	r_Constant("m_SMAP_res", &ssfx_smap_res);
+
 	r_Constant("ssfx_floravariation", &ssfx_floravariation);
 	r_Constant("ssfx_fog", &ssfx_fog);
 	r_Constant("ssfx_timedelta", &ssfx_fTimeDelta);
@@ -1626,6 +1857,9 @@ void CBlender_Compile::SetMapping()
 	r_Constant("s3ds_param_3", &s3ds_param_3);
 	r_Constant("s3ds_param_4", &s3ds_param_4);
 
+	// Reflex Sights
+	r_Constant("reflex_param", &reflex_param);
+
 	// crookr
 	r_Constant("fakescope_params1", &binder_fakescope_params);
 	r_Constant("fakescope_params2", &binder_fakescope_ca);
@@ -1636,6 +1870,130 @@ void CBlender_Compile::SetMapping()
 	{
 		std::pair<shared_str, R_constant_setup*> cs = DEV->v_constant_setup[it];
 		r_Constant(*cs.first, cs.second);
+	}
+
+	u32 object_lanes = 0;
+	for (u32 it = 0; it < ctable.table.size(); it++)
+	{
+		R_constant* C = &*ctable.table[it];
+		LPCSTR cname = C->name.c_str();
+		if (!cname || 0 != strncmp(cname, "bus_", 4))
+			continue;
+
+#if defined(USE_DX10) || defined(USE_DX11)
+		// a bus_ resource binds its lane's buffer or texture unless the .s binds that slot
+		if (C->type == RC_dx10texture)
+		{
+			const u32 slot = C->samp.index;
+			if (!bus_slot_fits(slot))
+			{
+				ShaderBus::refuse(cname, "is bound past the texture slots its shader stage has");
+				continue;
+			}
+
+			bool taken = false;
+			for (u32 i = 0; i < passTextures.size() && !taken; ++i)
+				taken = passTextures[i].first == slot;
+			if (taken)
+				continue;
+
+			string256 alias;
+			if (C->dimension == D3D_SRV_DIMENSION_BUFFER)
+			{
+				const bool uint_rows = C->return_type == D3D_RETURN_TYPE_UINT;
+				if (!uint_rows && C->return_type != D3D_RETURN_TYPE_FLOAT)
+				{
+					ShaderBus::refuse(cname, "is a buffer of a type other than float4 or uint4");
+					continue;
+				}
+				if (!ShaderBus::declare(cname, 1, uint_rows ? ShaderBus::kind_uint : ShaderBus::kind_float))
+					continue;
+				bus_alias(alias, sizeof(alias), cname + 4, true, uint_rows);
+			}
+			else
+				xr_sprintf(alias, "$user$%s", cname);
+
+			passTextures.push_back(mk_pair(slot, ref_texture(DEV->_CreateTexture(alias))));
+			continue;
+		}
+#endif
+
+		// a constant no stage reads declares no lane
+		if (!C->used)
+			continue;
+
+		if (C->type != RC_float && C->type != RC_uint)
+		{
+			if (C->type == RC_int || C->type == RC_bool)
+				ShaderBus::refuse(cname, "is an int or bool, a lane binds float or uint only");
+			continue;
+		}
+		// uint lanes always take the byte copy so the raw bits arrive unchanged
+		const bool fits = C->type == RC_float && bus_fits_vector(C);
+		const u32 rows = bus_rows(C);
+
+		// an obj_ lane takes its value from the drawn object
+		const bool object = 0 == strncmp(cname, "bus_obj_", 8);
+		if (object && !fits)
+		{
+			ShaderBus::refuse(cname, "is an object lane, which binds one float to float4 only");
+			continue;
+		}
+		if (object && object_lanes == ShaderBus::max_object_lanes)
+		{
+			ShaderBus::refuse(cname, "is past the 16 object lanes one pass binds");
+			continue;
+		}
+#if defined(USE_DX10) || defined(USE_DX11)
+		if (rows > ShaderBus::max_rows)
+		{
+			ShaderBus::refuse(cname, "is larger than the 4096 rows a lane allows");
+			continue;
+		}
+#else
+		if (!fits)
+		{
+			ShaderBus::refuse(cname, "is an array or matrix, a lane binds one float to float4 only on this renderer");
+			continue;
+		}
+#endif
+
+		ShaderBus::lane* lane = ShaderBus::declare(cname, rows,
+			C->type == RC_uint ? ShaderBus::kind_uint : ShaderBus::kind_float);
+		if (!lane)
+			continue;
+
+		if (object)
+		{
+			++object_lanes;
+			if (bus_object_binders.size() <= lane->index)
+				bus_object_binders.resize(lane->index + 1, nullptr);
+			if (!bus_object_binders[lane->index])
+				bus_object_binders[lane->index] = xr_new<bus_object_binder>(lane);
+
+			C->handler = bus_object_binders[lane->index];
+			continue;
+		}
+
+#if defined(USE_DX10) || defined(USE_DX11)
+		if (!fits)
+		{
+			if (bus_row_binders.size() <= lane->index)
+				bus_row_binders.resize(lane->index + 1, nullptr);
+			if (!bus_row_binders[lane->index])
+				bus_row_binders[lane->index] = xr_new<bus_row_binder>(lane);
+
+			C->handler = bus_row_binders[lane->index];
+			continue;
+		}
+#endif
+
+		if (bus_binders.size() <= lane->index)
+			bus_binders.resize(lane->index + 1, nullptr);
+		if (!bus_binders[lane->index])
+			bus_binders[lane->index] = xr_new<bus_binder>(lane);
+
+		C->handler = bus_binders[lane->index];
 	}
 
 

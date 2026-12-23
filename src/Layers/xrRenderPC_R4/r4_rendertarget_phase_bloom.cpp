@@ -67,7 +67,7 @@ void CalcGauss_wave(
 
 void CRenderTarget::phase_bloom()
 {
-	PIX_EVENT(phase_bloom);
+	PIX_EVENT_C(phase_bloom, dx10_marker_post);
 	u32 Offset;
 
 	// Targets
@@ -144,7 +144,10 @@ void CRenderTarget::phase_bloom()
 	}
 
 	// Capture luminance values
-	phase_luminance();
+	{
+		PIX_EVENT(phase_luminance);
+		phase_luminance();
+	}
 
 	if (RImplementation.o.ssfx_bloom)
 		return;
@@ -382,6 +385,8 @@ void CRenderTarget::phase_bloom()
 
 void CRenderTarget::phase_ssfx_bloom()
 {
+	PIX_EVENT_C(phase_ssfx_bloom, dx10_marker_post);
+
 	//Constants
 	u32 Offset = 0;
 	u32 C = color_rgba(0, 0, 0, 0);

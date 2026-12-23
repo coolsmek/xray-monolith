@@ -24,6 +24,7 @@ public:
 
 	// demonized: applyTorque
 	void applyTorque(float x, float y, float z) { physics_impl().applyTorque(x, y, z); }
+	void applyRelTorque(float x, float y, float z) { physics_impl().applyRelTorque(x, y, z); }
 
 	cphysics_element_scripted* get_Element(LPCSTR bone_name);
 	cphysics_element_scripted* get_Element(u16 bone_id);
@@ -46,7 +47,22 @@ public:
 	void set_LinearVel(Fvector& velocity) { physics_impl().set_LinearVel(velocity); }
 	void get_AngularVel(Fvector& velocity) const { physics_impl().get_AngularVel(velocity); }
 	void set_AngularVel(Fvector& velocity) { physics_impl().set_AngularVel(velocity); }
+	void set_DynamicLimits(float l, float w) { physics_impl().set_DynamicLimits(l, w); }
+	void set_velocity_divisors(float linear, float angular)
+	{
+		if (linear > 0.f && angular > 0.f && !fis_zero(linear) && !fis_zero(angular))
+			physics_impl().set_DynamicScales(linear, angular);
+	}
+	void set_air_resistance(float linear, float angular)
+	{
+		if (linear >= 0.f && angular >= 0.f)
+			physics_impl().SetAirResistance(linear, angular);
+	}
 	void freeze();
 	void unfreeze();
+	void SetScale(Fvector scale);
+    void SetScale(float scale) { SetScale(Fvector().set(scale, scale, scale)); }
+	Fvector GetScale();
+	float GetMass();
 DECLARE_SCRIPT_REGISTER_FUNCTION
 };

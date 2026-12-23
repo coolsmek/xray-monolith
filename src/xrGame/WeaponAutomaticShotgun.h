@@ -12,6 +12,7 @@ public:
 
 	virtual void Load(LPCSTR section);
 
+	virtual BOOL net_Spawn(CSE_Abstract* DC);
 	virtual void net_Export(NET_Packet& P);
 	virtual void net_Import(NET_Packet& P);
 
@@ -34,7 +35,7 @@ protected:
 	virtual void PlaySoundShot();
 	bool HaveCartridgeInInventory(u8 cnt);
 	bool BeginReloadWasEmpty;
-    void OnMotionMark(u32 state, const motion_marks& M);
+    void OnMotionMark(u32 state, const motion_marks& M, float mark_start, float mark_end);
 	virtual u8 AddCartridge(u8 cnt);
     bool ClickInterruptFlag; // ver
     bool MotionMarked; // ver

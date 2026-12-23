@@ -111,15 +111,12 @@ BOOL dltx_use_cache = TRUE;
 xr_unordered_flat_map<xr_string, CInifile::Root> CInifile::CachedData;
 xrCriticalSection CInifile::CacheCS;
 void CInifile::InvalidateCache(LPCSTR path) {
-	if (path)
+	if (path && path[0])
 	{
-		if (path[0])
-		{
-			xr_string FileName(path);
-			toLowerCase(FileName);
-			xrCriticalSectionGuard g(CacheCS);
-			CachedData.erase(FileName);
-		}
+		xr_string FileName(path);
+		toLowerCase(FileName);
+		xrCriticalSectionGuard g(CacheCS);
+		CachedData.erase(FileName);
 	}
 	else
 	{
@@ -152,7 +149,7 @@ CInifile::CInifile(IReader* F, LPCSTR path
 #endif
 )
 {
-	PROF_EVENT("CInifile::CInifile IReader");
+	PROF_EVENT("CInifile::CInifile IReader", PROF_CAT(IO));
 	m_file_name[0] = 0;
 	m_flags.zero();
 	m_flags.set(eSaveAtEnd, FALSE);
@@ -176,7 +173,7 @@ CInifile::CInifile(LPCSTR szFileName,
 )
 
 {
-	PROF_EVENT("CInifile::CInifile FileName");
+	PROF_EVENT("CInifile::CInifile FileName", PROF_CAT(IO));
 	if (szFileName && strstr(szFileName, "system"))
 		Msg("-----loading %s", szFileName);
 
@@ -1307,16 +1304,20 @@ void CInifile::Load(IReader* F, LPCSTR path
 	static shared_str DLTX_DELETE = "DLTX_DELETE";
 	string_path currentFileName;
 
-	// Assemble paths and filename
-	MezzStringBuffer split_drive;
-	MezzStringBuffer split_dir;
-	MezzStringBuffer split_name;
-	MezzStringBuffer split_ext;
+	currentFileName[0] = 0;
+	if (m_file_name[0])
+	{
+		// Assemble paths and filename
+		MezzStringBuffer split_drive;
+		MezzStringBuffer split_dir;
+		MezzStringBuffer split_name;
+		MezzStringBuffer split_ext;
 
-	_splitpath_s(m_file_name, split_drive, split_drive.GetSize(), split_dir, split_dir.GetSize(), split_name, split_name.GetSize(), split_ext, split_ext.GetSize());
+		_splitpath_s(m_file_name, split_drive, split_drive.GetSize(), split_dir, split_dir.GetSize(), split_name, split_name.GetSize(), split_ext, split_ext.GetSize());
 
-	xr_string FileName = xr_string(split_name) + xr_string(split_ext);
-	strcpy(currentFileName, FileName.c_str());
+		xr_string FileName = xr_string(split_name) + xr_string(split_ext);
+		strcpy(currentFileName, FileName.c_str());
+	}
 
 	// CRITICAL OPTIMIZATION: Single-pass load instead of double read
 	// Parse both base and override data in one pass
@@ -2030,4 +2031,24 @@ void CInifile::remove_line(LPCSTR S, LPCSTR L)
 		if (A != data.Data.end() && xr_strcmp(*A->first, L) == 0)
 			data.Data.erase(A);
 	}
+}
+
+bool CInifile::remove_section(LPCSTR S)
+{
+	R_ASSERT(!m_flags.test(eReadOnly));
+
+	if (!S || !S[0])
+		return false;
+
+	// sections are stored parsed and lower cased, the same way a write creates them
+	string256 sect;
+	_parse(sect, S);
+	_strlwr(sect);
+
+	RootIt I = std::lower_bound(DATA.begin(), DATA.end(), sect, sect_pred);
+	if (I == DATA.end() || xr_strcmp(*(*I).Name, sect) != 0)
+		return false;
+
+	DATA.erase(I);
+	return true;
 }

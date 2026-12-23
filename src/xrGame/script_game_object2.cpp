@@ -67,6 +67,19 @@ void CScriptGameObject::explode(u32 level_time)
 	}
 }
 
+void CScriptGameObject::set_initiator(u16 id)
+{
+    CExplosive* explosive = smart_cast<CExplosive*>(&object());
+    if (!explosive)
+    {
+        ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError,
+            "CExplosive : cannot access class member set_initiator!");
+        return;
+    }
+
+    explosive->SetInitiator(id);
+}
+
 bool CScriptGameObject::active_zone_contact(u16 id)
 {
 	CScriptZone* script_zone = smart_cast<CScriptZone*>(&object());
@@ -155,19 +168,39 @@ void CScriptGameObject::play_cycle(LPCSTR anim, bool mix_in)
 		if (m) sa->PlayCycle(m, (BOOL)mix_in);
 		else
 		{
-			ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError, "CGameObject : has not cycle %s",
+			ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError, "play_cycle: CGameObject : has not cycle %s",
 			                                anim);
 		}
 	}
 	else
 	{
-		ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError, "CGameObject : is not animated object");
+		ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError, "play_cycle: CGameObject : is not animated object");
 	}
 }
 
 void CScriptGameObject::play_cycle(LPCSTR anim)
 {
 	play_cycle(anim, true);
+}
+
+u32 CScriptGameObject::get_motion_length(LPCSTR name) const
+{
+	IKinematicsAnimated* animated = smart_cast<IKinematicsAnimated*>(object().Visual());
+	if (!animated)
+		return 0;
+
+	// ID_Cycle_Safe returns an invalid id for a motion the model lacks, and LL_GetMotionDef only VERIFYs it
+	MotionID motion = animated->ID_Cycle_Safe(name);
+	if (!motion.valid())
+		return 0;
+
+	CMotionDef* def = animated->LL_GetMotionDef(motion);
+	if (!def || !def->StopAtEnd() || def->Speed() <= 0.f)
+		return 0;
+
+	// iFloor misreads a value of 2^31 or more; 2147483520 is the largest float below it
+	const float length_ms = _min(1000.f * animated->LL_GetRootMotion(motion)->GetLength() / def->Speed(), 2147483520.f);
+	return iFloor(0.5f + length_ms);
 }
 
 void CScriptGameObject::Hit(CScriptHit* tpLuaHit)
@@ -233,28 +266,28 @@ CScriptGameObject* CScriptGameObject::GetBestItem()
 
 u32 CScriptGameObject::memory_time(const CScriptGameObject& lua_game_object)
 {
-	CCustomMonster* monster = smart_cast<CCustomMonster*>(&object());
-	if (!monster)
-	{
-		ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError,
-		                                make_string("CScriptEntity [%s]: cannot access class member memory!", object().cNameSect().c_str()).c_str());
-		return (0);
-	}
-	else
+	if (CActor* actor = smart_cast<CActor*>(&object()))
+		return (actor->visual_memory()->memory_time(&lua_game_object.object()));
+
+	if (CCustomMonster* monster = smart_cast<CCustomMonster*>(&object()))
 		return (monster->memory().memory_time(&lua_game_object.object()));
+
+	ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError,
+		                                make_string("CScriptEntity [%s]: cannot access class member memory_time!", object().cNameSect().c_str()).c_str());
+	return (0);
 }
 
 Fvector CScriptGameObject::memory_position(const CScriptGameObject& lua_game_object)
 {
-	CCustomMonster* monster = smart_cast<CCustomMonster*>(&object());
-	if (!monster)
-	{
-		ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError,
-		                                make_string("CScriptEntity [%s]: cannot access class member memory!", object().cNameSect().c_str()).c_str());
-		return (Fvector().set(0.f, 0.f, 0.f));
-	}
-	else
+	if (CActor* actor = smart_cast<CActor*>(&object()))
+		return (actor->visual_memory()->memory_position(&lua_game_object.object()));
+
+	if (CCustomMonster* monster = smart_cast<CCustomMonster*>(&object()))
 		return (monster->memory().memory_position(&lua_game_object.object()));
+
+	ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError,
+		                                make_string("CScriptEntity [%s]: cannot access class member memory_position!", object().cNameSect().c_str()).c_str());
+	return (Fvector().set(0.f, 0.f, 0.f));
 }
 
 void CScriptGameObject::enable_memory_object(CScriptGameObject* game_object, bool enable)
@@ -269,50 +302,60 @@ void CScriptGameObject::enable_memory_object(CScriptGameObject* game_object, boo
 
 const xr_vector<CNotYetVisibleObject>& CScriptGameObject::not_yet_visible_objects() const
 {
-	CCustomMonster* monster = smart_cast<CCustomMonster*>(&object());
-	if (!monster)
-	{
-		ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError,
+	if (CActor* actor = smart_cast<CActor*>(&object()))
+		return (actor->visual_memory()->not_yet_visible_objects());
+
+	if (CCustomMonster* monster = smart_cast<CCustomMonster*>(&object()))
+		return (monster->memory().visual().not_yet_visible_objects());
+
+	ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError,
 		                                make_string("CGameObject [%s]: cannot access class member not_yet_visible_objects!", object().cNameSect().c_str()).c_str());
-		NODEFAULT;
-	}
-	return (monster->memory().visual().not_yet_visible_objects());
+	NODEFAULT;
 }
 
 float CScriptGameObject::visibility_threshold() const
 {
-	CCustomMonster* monster = smart_cast<CCustomMonster*>(&object());
-	if (!monster)
-	{
-		ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError,
+	if (CActor* actor = smart_cast<CActor*>(&object()))
+		return (actor->visual_memory()->visibility_threshold());
+
+	if (CCustomMonster* monster = smart_cast<CCustomMonster*>(&object()))
+		return (monster->memory().visual().visibility_threshold());
+
+	ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError,
 		                                make_string("CGameObject [%s]: cannot access class member visibility_threshold!", object().cNameSect().c_str()).c_str());
-		NODEFAULT;
-	}
-	return (monster->memory().visual().visibility_threshold());
+	NODEFAULT;
 }
 
 void CScriptGameObject::enable_vision(bool value)
 {
-	CCustomMonster* monster = smart_cast<CCustomMonster*>(&object());
-	if (!monster)
+	if (CActor* actor = smart_cast<CActor*>(&object()))
 	{
-		ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError,
-		                                make_string("CVisualMemoryManager [%s]: cannot access class member enable_vision!", object().cNameSect().c_str()).c_str());
+		actor->visual_memory()->enable(value);
 		return;
 	}
-	monster->memory().visual().enable(value);
+
+	if (CCustomMonster* monster = smart_cast<CCustomMonster*>(&object()))
+	{
+		monster->memory().visual().enable(value);
+		return;
+	}
+
+	ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError,
+		                                make_string("CVisualMemoryManager [%s]: cannot access class member enable_vision!", object().cNameSect().c_str()).c_str());
+
 }
 
 bool CScriptGameObject::vision_enabled() const
 {
-	CCustomMonster* monster = smart_cast<CCustomMonster*>(&object());
-	if (!monster)
-	{
-		ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError,
+	if (CActor* actor = smart_cast<CActor*>(&object()))
+		return (actor->visual_memory()->enabled());
+
+	if (CCustomMonster* monster = smart_cast<CCustomMonster*>(&object()))
+		return (monster->memory().visual().enabled());
+
+	ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError,
 		                                make_string("CVisualMemoryManager [%s]: cannot access class member vision_enabled!", object().cNameSect().c_str()).c_str());
-		return (false);
-	}
-	return (monster->memory().visual().enabled());
+	return (false);
 }
 
 void CScriptGameObject::set_sound_threshold(float value)
@@ -337,6 +380,56 @@ void CScriptGameObject::restore_sound_threshold()
 		return;
 	}
 	monster->memory().sound().restore_threshold();
+}
+
+void CScriptGameObject::set_sound_threshold_floor(float value)
+{
+	CCustomMonster* monster = smart_cast<CCustomMonster*>(&object());
+	if (!monster)
+	{
+		ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError,
+		                                "CSoundMemoryManager : cannot access class member set_sound_threshold_floor!");
+		return;
+	}
+	monster->memory().sound().set_min_threshold(value);
+}
+
+void CScriptGameObject::set_sound_factor(int sound_type, float value)
+{
+	CCustomMonster* monster = smart_cast<CCustomMonster*>(&object());
+	if (!monster)
+	{
+		ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError,
+		                                "CSoundMemoryManager : cannot access class member set_sound_factor!");
+		return;
+	}
+	monster->memory().sound().set_factor(sound_type, value);
+}
+
+// re-reads the floor and the five factors from the object's own section, the same read net_Spawn does
+void CScriptGameObject::restore_hearing()
+{
+	CCustomMonster* monster = smart_cast<CCustomMonster*>(&object());
+	if (!monster)
+	{
+		ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError,
+		                                "CSoundMemoryManager : cannot access class member restore_hearing!");
+		return;
+	}
+	monster->memory().sound().reload(*monster->cNameSect());
+	monster->memory().sound().restore_threshold();
+}
+
+float CScriptGameObject::get_sound_threshold() const
+{
+	CCustomMonster* monster = smart_cast<CCustomMonster*>(&object());
+	if (!monster)
+	{
+		ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError,
+		                                "CSoundMemoryManager : cannot access class member get_sound_threshold!");
+		return -1.f;
+	}
+	return monster->memory().sound().threshold();
 }
 
 void CScriptGameObject::SetStartDialog(LPCSTR dialog_id)
@@ -404,7 +497,7 @@ void CScriptGameObject::SetNpcPosition(Fvector pos)
 	}
 	else
 		ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError,
-		                                "ScriptGameObject : attempt to call SetActorPosition method for non-CCustomMonster object");
+		                                "ScriptGameObject : attempt to call SetNpcPosition method for non-CCustomMonster object");
 }
 
 // demonized: add pitch for set actor direction
@@ -436,6 +529,23 @@ void CScriptGameObject::SetActorDirection(const Fvector& dir)
 	SetActorDirection(dir.x, dir.y, dir.z);
 }
 
+Fvector CScriptGameObject::GetActorDirection()
+{
+    Fvector res = { 0.f, 0.f, 0.f };
+
+    CActor* actor = smart_cast<CActor*>(&object());
+    if (actor)
+    {
+        CCameraBase* cam = actor->cam_Active();
+        res.set(cam->yaw, cam->pitch, cam->roll);
+    }
+    else
+        ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError,
+            "ScriptGameObject : attempt to call GetActorDirection method for non-actor object");
+
+    return res;
+}
+
 void CScriptGameObject::DisableHitMarks(bool disable)
 {
 	CActor* actor = smart_cast<CActor*>(&object());
@@ -461,25 +571,37 @@ bool CScriptGameObject::DisableHitMarks() const
 
 Fvector CScriptGameObject::GetMovementSpeed() const
 {
+	CAI_Stalker* stalker = smart_cast<CAI_Stalker*>(&object());
+	if (stalker)
+	{
+		return stalker->character_physics_support()->movement()->GetVelocity();
+	}
+
 	CActor* actor = smart_cast<CActor*>(&object());
 	if (!actor)
 	{
 		ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError,
-		                                "ScriptGameObject : attempt to call GetMovementSpeed method for non-actor object");
+		                                "ScriptGameObject : attempt to call GetMovementSpeed method for non-stalker object");
 		NODEFAULT;
 	}
-	//return actor->GetMovementSpeed();
 	return actor->character_physics_support()->movement()->GetVelocity();
 }
 
 // momopate: db.actor:set_movement_speed(vector vel)
 void CScriptGameObject::SetMovementSpeed(Fvector vel)
 {
+	CAI_Stalker* stalker = smart_cast<CAI_Stalker*>(&object());
+	if (stalker)
+	{
+		stalker->character_physics_support()->movement()->SetVelocity(vel.x, vel.y, vel.z);
+		return;
+	}
+
 	CActor* actor = smart_cast<CActor*>(&object());
 	if (!actor)
 	{
 		ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError,
-		                                "ScriptGameObject : attempt to call SetMovementSpeed method for non-actor object");
+		                                "ScriptGameObject : attempt to call SetMovementSpeed method for non-stalker object");
 		return;
 	}
 	actor->character_physics_support()->movement()->SetVelocity(vel.x, vel.y, vel.z);
@@ -752,7 +874,7 @@ CScriptGameObject* CScriptGameObject::get_talking_npc() {
 
 	auto* tp = pInvOwner->GetTalkPartner();
 	if (!tp) return nullptr;
-	
+
 	auto* g_obj = tp->cast_game_object();
 	if (!g_obj) return nullptr;
 
@@ -769,7 +891,7 @@ CScriptGameObject* CScriptGameObject::get_talking_npc() {
 										"CScriptGameObject : get_scope_ui works only with CWeapon object!");
 		return table;
 	}
-	
+
 	auto& zoomTextureWndList = weapon->ZoomTexture()->GetChildWndList();
 	if (zoomTextureWndList.empty()) {
 		ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError,
@@ -792,7 +914,7 @@ CScriptGameObject* CScriptGameObject::get_talking_npc() {
 	table["name"] = weapon->m_scope_tex_name.c_str();
 	table["uiWindow"] = weapon->ZoomTexture();
 	table["statics"] = staticChildren;
-	
+
 	return table;
 }
 
@@ -813,4 +935,16 @@ void CScriptGameObject::set_scope_ui(LPCSTR scope_texture) {
 	}*/
 
 	weapon->SetUIScope(scope_texture);
+}
+
+void CScriptGameObject::reset_scope_ui() {
+	CWeapon * weapon = smart_cast<CWeapon*>(&object());
+	if (!weapon)
+	{
+		ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError,
+										"CScriptGameObject : reset_scope_ui works only with CWeapon object!");
+		return;
+	}
+
+	weapon->ResetUIScope();
 }

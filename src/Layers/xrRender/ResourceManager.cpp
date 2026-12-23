@@ -171,7 +171,7 @@ void CResourceManager::_DeleteElement(const ShaderElement* S)
 Shader* CResourceManager::_cpp_Create(IBlender* B, LPCSTR s_shader, LPCSTR s_textures, LPCSTR s_constants,
                                       LPCSTR s_matrices)
 {
-	xrCriticalSectionGuard guard(creationGuard);
+	xrCriticalSectionGuard guard(compileGuard);
 
 	CBlender_Compile C;
 	Shader S;
@@ -270,11 +270,7 @@ Shader* CResourceManager::_cpp_Create(IBlender* B, LPCSTR s_shader, LPCSTR s_tex
 			S.E[0]->passes[0]->ps->hud_disabled = TRUE;
 	}
 
-	// Search equal in shaders array
-	for (u32 it = 0; it < v_shaders.size(); it++)
-		if (S.equal(v_shaders[it])) return v_shaders[it];
-
-	// Create _new_ entry
+	// Search equal in shaders array, or create _new_ entry (under creationGuard)
 	Shader* ResultShader = _CreateShader(&S);
 	return ResultShader;
 }
@@ -385,6 +381,7 @@ void CResourceManager::Delete(const Shader* S)
 
 void CResourceManager::DeferredUpload()
 {
+	PROF_EVENT("CResourceManager::DeferredUpload", PROF_CAT(Streaming));
 	if (!RDEVICE.b_is_Ready) return;
 
 	Msg("CResourceManager::DeferredUpload -> START, size = %d", m_textures.size());
@@ -392,12 +389,24 @@ void CResourceManager::DeferredUpload()
 	CTimer timer;
 	timer.Start();
 
+	// Snapshot the pointers under creationGuard so this walk doesn't run
+	// concurrently with _CreateTexture's insert into the same std::map, then
+	// release the lock before running Load() across PPL worker threads (some
+	// of which may themselves need creationGuard, e.g. via _CreateTexture).
+	xr_vector<CTexture*> textures;
+	{
+		xrCriticalSectionGuard guard(creationGuard);
+		textures.reserve(m_textures.size());
+		for (auto& pair : m_textures)
+			textures.push_back(pair.second);
+	}
+
 	static DWORD this_thread_id = 0;
 	this_thread_id = GetCurrentThreadId();
-	xr_parallel_foreach(m_textures.begin(), m_textures.end(), [](auto& pair)
+	xr_parallel_foreach(textures.begin(), textures.end(), [](CTexture* texture)
 	{
 		if (this_thread_id != GetCurrentThreadId()) { PROF_THREAD("X-Ray PPL Thread") }
-		pair.second->Load();
+		texture->Load();
 	});
 
 	Msg("texture loading time: %d", timer.GetElapsed_ms());
@@ -408,9 +417,17 @@ void CResourceManager::DeferredUnload()
 	if (!RDEVICE.b_is_Ready)
 		return;
 
-	xr_parallel_foreach(m_textures.begin(), m_textures.end(), [](auto& pair)
+	xr_vector<CTexture*> textures;
 	{
-		pair.second->Unload();
+		xrCriticalSectionGuard guard(creationGuard);
+		textures.reserve(m_textures.size());
+		for (auto& pair : m_textures)
+			textures.push_back(pair.second);
+	}
+
+	xr_parallel_foreach(textures.begin(), textures.end(), [](CTexture* texture)
+	{
+		texture->Unload();
 	});
 }
 
@@ -583,7 +600,7 @@ void CResourceManager::EvictStalledTextures() {
   u32 scanned = 0;
   for (; I != m_textures.end() && scanned < batch_size; ++I, ++scanned) {
     CTexture *tex = I->second;
-    if (tex->flags.bUser) {
+    if (tex->flags.bUser || tex->bNoEvict) {
 #ifdef DEBUG
       skip_user++;
 #endif // DEBUG

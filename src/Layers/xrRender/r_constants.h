@@ -17,6 +17,8 @@ enum
 	RC_float = 0,
 	RC_int = 1,
 	RC_bool = 2,
+	// DX10 and DX11, shader bus lanes only
+	RC_uint = 3,
 	RC_sampler = 99,
 	//	DX9 shares index for sampler and texture
 	RC_dx10texture = 100,
@@ -100,14 +102,15 @@ struct ECORE_API R_constant_load
 {
 	u16 index; // linear index (pixel)
 	u16 cls; // element class
+	u32 size; // declared size in bytes
 
-	R_constant_load() : index(u16(-1)), cls(u16(-1))
+	R_constant_load() : index(u16(-1)), cls(u16(-1)), size(0)
 	{
 	};
 
 	IC BOOL equal(R_constant_load& C)
 	{
-		return (index == C.index) && (cls == C.cls);
+		return (index == C.index) && (cls == C.cls) && (size == C.size);
 	}
 };
 
@@ -116,6 +119,12 @@ struct ECORE_API R_constant : public xr_resource
 	shared_str name; // HLSL-name
 	u16 type; // float=0/integer=1/boolean=2
 	u32 destination; // pixel/vertex/(or both)/sampler
+	// the resource dimension, return type and component count a texture entry reflected, 0 for constants
+	u8 dimension = 0;
+	u8 return_type = 0;
+	u8 components = 0;
+	// false while no stage reads the constant, which only DX10 and DX11 reflection reports
+	bool used = true;
 
 	R_constant_load ps;
 	R_constant_load vs;
@@ -197,7 +206,7 @@ public:
 	cb_table m_CBTable;
 #endif	//	USE_DX10
 private:
-	void fatal(LPCSTR s);
+	void fatal(LPCSTR s, LPCSTR name);
 
 #if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	BOOL parseConstants(ID3DShaderReflectionConstantBuffer* pTable, u32 destination);
