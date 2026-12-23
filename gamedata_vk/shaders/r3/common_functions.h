@@ -46,7 +46,7 @@ float3 compute_colored_ao(float ao, float3 albedo)
 
 float4 combine_bloom(float3 low, float4 high)    
 {
-        return        float4(low + high.xyz*high.a, 1.0);
+        return        float4(low + high*high.a, 1.0);
 }	
 
 float calc_fogging( float4 w_pos )      
@@ -66,12 +66,12 @@ float3 calc_sun_r1( float3 norm_w )
 
 float3 calc_model_hemi_r1( float3 norm_w )    
 {
- return max(0,norm_w.y)*L_hemi_color.xyz;
+ return max(0,norm_w.y)*L_hemi_color;
 }
 
 float3 calc_model_lq_lighting( float3 norm_w )    
 {
-	return L_material.x*calc_model_hemi_r1(norm_w) + L_ambient.xyz + L_material.y*calc_sun_r1(norm_w);
+	return L_material.x*calc_model_hemi_r1(norm_w) + L_ambient + L_material.y*calc_sun_r1(norm_w);
 }
 
 float3 	unpack_normal( float3 v )	{ return 2.0*v-1.0; }
@@ -103,7 +103,7 @@ float   get_sun( float4 lmh)
 
 float3	v_hemi(float3 n)
 {
-	return L_hemi_color.xyz*(.5f + .5f*n.y);                   
+	return L_hemi_color*(.5f + .5f*n.y);                   
 }
 
 float3	v_sun(float3 n)                        	

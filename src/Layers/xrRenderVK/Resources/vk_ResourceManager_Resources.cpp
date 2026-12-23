@@ -13,6 +13,7 @@
 #include "../xrRenderDX10/dx10ConstantBuffer.h"
 #include "vk_BufferUtils.h"
 #include "vk_ShaderReflection.h"
+#include "vk_ShaderPath.h"
 
 void fix_texture_name(LPSTR fn)
 {
@@ -180,20 +181,17 @@ SVS* CResourceManager::_CreateVS(LPCSTR _name)
             shName[size] = 0;
         }
 
-        string_path cname;
-        strconcat(sizeof(cname), cname, ::Render->getShaderPath(), shName, ".vs");
-        FS.update_path(cname, "$game_shaders$", cname);
-
-        IReader* file = FS.r_open(cname);
+        string_path rel, cname;
+        strconcat(sizeof(rel), rel, shName, ".vs");
+        IReader* file = vk_OpenShaderSource(rel, cname);
         if (!file)
         {
             string1024 tmp;
             xr_sprintf(tmp, "VK: %s is missing. Replace with stub_default.vs", cname);
             Msg(tmp);
-            strconcat(sizeof(cname), cname, ::Render->getShaderPath(), "stub_default", ".vs");
-            FS.update_path(cname, "$game_shaders$", cname);
-            file = FS.r_open(cname);
+            file = vk_OpenShaderSource("stub_default.vs", cname);
         }
+        R_ASSERT2(file, cname);
         u32 const size = file->length();
         char* const data = (LPSTR)_alloca(size + 1);
         CopyMemory(data, file->pointer(), size);
@@ -279,19 +277,15 @@ SPS* CResourceManager::_CreatePS(LPCSTR _name)
         strncpy(shName, _name, strSize);
         shName[strSize] = 0;
 
-        string_path cname;
-        strconcat(sizeof(cname), cname, ::Render->getShaderPath(), shName, ".ps");
-        FS.update_path(cname, "$game_shaders$", cname);
-
-        IReader* file = FS.r_open(cname);
+        string_path rel, cname;
+        strconcat(sizeof(rel), rel, shName, ".ps");
+        IReader* file = vk_OpenShaderSource(rel, cname);
         if (!file)
         {
             string1024 tmp;
             xr_sprintf(tmp, "VK: %s is missing. Replace with stub_default.ps", cname);
             Msg(tmp);
-            strconcat(sizeof(cname), cname, ::Render->getShaderPath(), "stub_default", ".ps");
-            FS.update_path(cname, "$game_shaders$", cname);
-            file = FS.r_open(cname);
+            file = vk_OpenShaderSource("stub_default.ps", cname);
         }
 
         R_ASSERT2(file, cname);
@@ -378,19 +372,15 @@ SGS* CResourceManager::_CreateGS(LPCSTR name)
             return _gs;
         }
 
-        string_path cname;
-        strconcat(sizeof(cname), cname, ::Render->getShaderPath(), name, ".gs");
-        FS.update_path(cname, "$game_shaders$", cname);
-
-        IReader* file = FS.r_open(cname);
+        string_path rel, cname;
+        strconcat(sizeof(rel), rel, name, ".gs");
+        IReader* file = vk_OpenShaderSource(rel, cname);
         if (!file)
         {
             string1024 tmp;
             xr_sprintf(tmp, "VK: %s is missing. Replace with stub_default.gs", cname);
             Msg(tmp);
-            strconcat(sizeof(cname), cname, ::Render->getShaderPath(), "stub_default", ".gs");
-            FS.update_path(cname, "$game_shaders$", cname);
-            file = FS.r_open(cname);
+            file = vk_OpenShaderSource("stub_default.gs", cname);
         }
 
         R_ASSERT2(file, cname);

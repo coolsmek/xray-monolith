@@ -15,6 +15,9 @@
 #include	"luabind/return_reference_to_policy.hpp"
 
 #include	"../xrRender/dxRenderDeviceRender.h"
+#ifdef USE_VK
+#include	"../xrRenderVK/Resources/vk_ShaderPath.h"
+#endif
 
 using namespace luabind;
 
@@ -492,7 +495,11 @@ void CResourceManager::LS_Load()
 		if (0 == strext(namesp) || 0 != xr_strcmp(strext(namesp), ".s")) continue;
 		*strext(namesp) = 0;
 		if (0 == namesp[0]) xr_strcpy(namesp, "_G");
+#ifdef USE_VK
+		vk_ResolveShaderRel(fn, (*folder)[it]);
+#else
 		strconcat(sizeof(fn), fn, ::Render->getShaderPath(), (*folder)[it]);
+#endif
 		FS.update_path(fn, "$game_shaders$", fn);
 		try
 		{
@@ -504,6 +511,37 @@ void CResourceManager::LS_Load()
 		}
 	}
 	FS.file_list_close(folder);
+
+#ifdef USE_VK
+	// VK-only .s scripts (present in shaders\vk\ but not in r3)
+	xr_vector<char*>* vkFolder = FS.file_list_open("$game_shaders$", VK_SHADER_OVERRIDE_DIR,
+	                                               FS_ListFiles | FS_RootOnly);
+	if (vkFolder)
+	{
+		for (u32 it = 0; it < vkFolder->size(); it++)
+		{
+			string_path namesp, fn, r3rel;
+			xr_strcpy(namesp, (*vkFolder)[it]);
+			if (0 == strext(namesp) || 0 != xr_strcmp(strext(namesp), ".s")) continue;
+			strconcat(sizeof(r3rel), r3rel, ::Render->getShaderPath(), (*vkFolder)[it]);
+			if (FS.exist("$game_shaders$", r3rel)) continue; // already loaded as an override above
+			*strext(namesp) = 0;
+			if (0 == namesp[0]) xr_strcpy(namesp, "_G");
+			strconcat(sizeof(fn), fn, VK_SHADER_OVERRIDE_DIR, (*vkFolder)[it]);
+			Msg("* [VK Shader] loading vk-only script %s", fn);
+			FS.update_path(fn, "$game_shaders$", fn);
+			try
+			{
+				Script::bfLoadFileIntoNamespace(LSVM, fn, namesp, true);
+			}
+			catch (...)
+			{
+				Log(lua_tostring(LSVM, -1));
+			}
+		}
+		FS.file_list_close(vkFolder);
+	}
+#endif
 }
 
 void CResourceManager::LS_Unload()

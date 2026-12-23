@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "vk_Shader.h"
+#include "vk_ShaderPath.h"
 #include "../xrRender/xrD3DDefs.h"
 #include <shaderc/shaderc.h>
 #include <vector>
@@ -95,10 +96,9 @@ static shaderc_include_result* vk_include_resolve(
         if (*p == '/') *p = '\\';
     }
 
-    // Try shader sub-directory first, then bare name
+    // Try shaders\vk\ override, then shader sub-directory (r3), then bare name
     string_path fullPath;
-    strconcat(sizeof(fullPath), fullPath, ::Render->getShaderPath(), fs_request);
-    IReader* R = FS.r_open("$game_shaders$", fullPath);
+    IReader* R = vk_OpenShaderSource(fs_request, fullPath);
     if (!R)
     {
         R = FS.r_open("$game_shaders$", fs_request);
@@ -242,8 +242,11 @@ std::vector<uint32_t> vk_CompileHlslToSpirv(
     std::string patchedSource = "#pragma pack_matrix(row_major)\n";
     patchedSource.append(hlslSource, hlslLen);
 
-    // Hash: HLSL bytes + stage + entry point so different variants are distinct
-    uint64_t h = fnv1a64(patchedSource.c_str(), patchedSource.size());
+    // Hash: HLSL bytes + stage + entry point so different variants are distinct.
+    // Salted with the shaders\vk\ override contents since #included files are not hashed.
+    const u64 vkSalt = vk_ShaderOverrideHash();
+    uint64_t h = fnv1a64(&vkSalt, sizeof(vkSalt));
+    h = fnv1a64(patchedSource.c_str(), patchedSource.size(), h);
     h = fnv1a64(stageName,  strlen(stageName),  h);
     h = fnv1a64(entryPoint, strlen(entryPoint), h);
     if (macros)

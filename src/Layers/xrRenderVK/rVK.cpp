@@ -615,6 +615,26 @@ static void GBufferStaticWorker(LPVOID lpvParams)
     vkEndCommandBuffer(sec);
 }
 
+// Pre-warm IRenderable::renderable_ROS() and CROS_impl::update_smooth() on the main thread
+// before dispatching MT dynamic workers. Multi-mesh dynamic objects can be split across
+// workers (or shared across lights in spot-shadow batches), and neither lazy pROS creation
+// nor CROS_impl::update_smooth() (lstSpatial/q_box, RayTest, track mutation, ::Random) is
+// thread-safe. Once dwFrameSmooth == Device.dwFrame, worker apply_object() is read-only.
+static void vk_PreUpdateDynamicROS(const R_dsgraph::RenderQueueArray& dynQueues, u32 priority)
+{
+    for (u32 iPass = 0; iPass < SHADER_PASSES_MAX; ++iPass)
+    {
+        const auto& queue = dynQueues[priority][iPass];
+        for (const auto& packet : queue)
+        {
+            IRenderable* O = packet.item.pObject;
+            if (!O) continue;
+            CROS_impl* LT = (CROS_impl*)O->renderable_ROS();
+            if (LT) LT->update_smooth(O);
+        }
+    }
+}
+
 struct GBufferDynamicWorkerParams
 {
     uint32_t workerId;
@@ -965,6 +985,9 @@ void vk_RenderShadowCascadeMT(CDSGraphManager& g, u32 cascade, u32 workerCount)
     const u32 dCount0 = (u32)g.RGraph.mapDynamicPasses[0][0].size();
     const u32 dTotal  = dCount0 + (u32)g.RGraph.mapDynamicPasses[0][1].size();
 
+    if (dTotal > 0)
+        vk_PreUpdateDynamicROS(g.RGraph.mapDynamicPasses, 0);
+
     // Static and dynamic are split independently so each worker gets an even share of both.
     ShadowWorkerParams params[CHW::VK_GBUFFER_WORKERS];
     u32 sCursor = 0, dCursor = 0;
@@ -1236,6 +1259,7 @@ void vk_RenderSpotShadowBatchMT(const xr_vector<light*>& batchLights, u32 batchI
     }
     for (const auto& wl : weighted)
     {
+        vk_PreUpdateDynamicROS(wl.L->GMLight.RGraph.mapDynamicPasses, 0);
         u32 bestW = 0;
         for (u32 w = 1; w < usedWorkers; ++w)
             if (workerLoad[w] < workerLoad[bestW]) bestW = w;
@@ -1561,6 +1585,8 @@ void CRender::Render()
                     }
                 }
                 if (g_vkMtDiagEnabled) { QueryPerformanceCounter(&t1); sortTicks = (u64)(t1.QuadPart - t0.QuadPart); }
+
+                vk_PreUpdateDynamicROS(GMBase.RGraph.mapDynamicPasses, 0);
 
                 GBufferDynamicWorkerParams params[CHW::VK_GBUFFER_WORKERS];
                 const u32 baseChunk = totalDynPackets / workerCountDyn;

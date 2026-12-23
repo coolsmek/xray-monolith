@@ -594,6 +594,7 @@ xcopy /Y /D "$(VULKAN_SDK)\Bin\shaderc_shared.dll" "$(xrGameDir)bin_dbg\$(Platfo
     <ClInclude Include="Resources\vk_BufferUtils.h" />
     <ClInclude Include="Resources\vk_ResourceManager.h" />
     <ClInclude Include="Resources\vk_Shader.h" />
+    <ClInclude Include="Resources\vk_ShaderPath.h" />
     <ClInclude Include="Resources\vk_ShaderReflection.h" />
     <ClInclude Include="Resources\vk_TextureUtils.h" />
     <ClInclude Include="rVK.h" />
@@ -839,6 +840,7 @@ xcopy /Y /D "$(VULKAN_SDK)\Bin\shaderc_shared.dll" "$(xrGameDir)bin_dbg\$(Platfo
     <ClCompile Include="Resources\vk_ResourceManager.cpp" />
     <ClCompile Include="Resources\vk_ComputeShader.cpp" />
     <ClCompile Include="Resources\vk_ShaderCompiler.cpp" />
+    <ClCompile Include="Resources\vk_ShaderPath.cpp" />
     <ClCompile Include="Resources\vk_ShaderReflection.cpp" />
     <ClCompile Include="Resources\vk_SH_RT.cpp" />
     <ClCompile Include="Resources\vk_SH_Texture.cpp" />
