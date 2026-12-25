@@ -78,18 +78,22 @@ void CHW::CreateD3D()
         vkEnumerateInstanceExtensionProperties(nullptr, &extCount, availableExts.data());
 
     bool hasDebugUtils = false;
+    m_vkHasGetSurfaceCaps2 = false;
     for (const auto& ext : availableExts)
     {
         if (xr_strcmp(ext.extensionName, VK_EXT_DEBUG_UTILS_EXTENSION_NAME) == 0)
-        {
             hasDebugUtils = true;
-            break;
-        }
+        else if (xr_strcmp(ext.extensionName, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME) == 0)
+            m_vkHasGetSurfaceCaps2 = true;
     }
 
     if (hasDebugUtils)
     {
         instanceExtensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+    }
+    if (m_vkHasGetSurfaceCaps2)
+    {
+        instanceExtensions.push_back(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
     }
 
     xr_vector<const char*> instanceLayers;
@@ -214,11 +218,30 @@ void CHW::CreateDevice(HWND hw, bool move_window)
         queueCIs.push_back(preQCI);
     }
 
-    const char* deviceExtensions[] = {
-        VK_KHR_SWAPCHAIN_EXTENSION_NAME,
-        VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME, // [Phase 11] Added for optimized UI descriptor binding
-        VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME, // Enables dynamic vertex stride and front face
-    };
+    xr_vector<const char*> deviceExtensions;
+    deviceExtensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    deviceExtensions.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME); // [Phase 11] Added for optimized UI descriptor binding
+    deviceExtensions.push_back(VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME); // Enables dynamic vertex stride and front face
+
+    m_vkHasFullScreenExclusive = false;
+    if (m_vkHasGetSurfaceCaps2)
+    {
+        uint32_t devExtCount = 0;
+        vkEnumerateDeviceExtensionProperties(m_vkPhysDevice, nullptr, &devExtCount, nullptr);
+        xr_vector<VkExtensionProperties> availDevExts(devExtCount);
+        if (devExtCount > 0)
+            vkEnumerateDeviceExtensionProperties(m_vkPhysDevice, nullptr, &devExtCount, availDevExts.data());
+
+        for (const auto& ext : availDevExts)
+        {
+            if (xr_strcmp(ext.extensionName, VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME) == 0)
+            {
+                deviceExtensions.push_back(VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME);
+                m_vkHasFullScreenExclusive = true;
+                break;
+            }
+        }
+    }
 
     VkPhysicalDeviceVulkan13Features features13{};
     features13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
@@ -235,8 +258,8 @@ void CHW::CreateDevice(HWND hw, bool move_window)
     dci.pNext                   = &extDynStateFeatures;
     dci.queueCreateInfoCount    = (uint32_t)queueCIs.size();
     dci.pQueueCreateInfos       = queueCIs.data();
-    dci.enabledExtensionCount   = (uint32_t)std::size(deviceExtensions);
-    dci.ppEnabledExtensionNames = deviceExtensions;
+    dci.enabledExtensionCount   = (uint32_t)deviceExtensions.size();
+    dci.ppEnabledExtensionNames = deviceExtensions.data();
     dci.pEnabledFeatures        = &m_vkDevFeatures;
 
     res = vkCreateDevice(m_vkPhysDevice, &dci, nullptr, &m_vkDevice);
@@ -299,14 +322,16 @@ void CHW::CreateDevice(HWND hw, bool move_window)
     tpci.flags            = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
     vkCreateCommandPool(m_vkDevice, &tpci, nullptr, &m_vkTransferPool);
 
+    // Apply window style / non-topmost / size BEFORE creating the swapchain so
+    // the surface extent and DWM presentation mode match the selected screenmode.
+    updateWindowProps(hw);
+
     // Swapchain + depth + framebuffers + sync
     vk_CreateSwapchain();
     vk_CreateDepthBuffer();
     vk_CreateFramebuffers();
     vk_CreateCommandBuffers();
     vk_CreateSyncObjects();
-
-    updateWindowProps(hw);
 
     // [Phase 11] Load Push Descriptor extension function
     g_vkCmdPushDescriptorSetKHR = (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(m_vkDevice, "vkCmdPushDescriptorSetKHR");
@@ -763,7 +788,7 @@ void CHW::updateWindowProps(HWND hw)
         u32 dwWindowStyle = 0;
         if (g_screenmode == 1)
         {
-            dwWindowStyle |= WS_POPUP;
+            dwWindowStyle |= WS_POPUP | WS_VISIBLE;
         }
         else
         {
@@ -773,6 +798,12 @@ void CHW::updateWindowProps(HWND hw)
         }
 
         SetWindowLongPtr(hw, GWL_STYLE, dwWindowStyle);
+
+        // Explicitly strip WS_EX_TOPMOST (set by CreateWindowEx on boot or by fullscreen mode)
+        // so borderless/windowed behaves as a true DWM-composited window.
+        LONG_PTR exStyle = GetWindowLongPtr(hw, GWL_EXSTYLE);
+        if (exStyle & WS_EX_TOPMOST)
+            SetWindowLongPtr(hw, GWL_EXSTYLE, exStyle & ~WS_EX_TOPMOST);
 
         u32 monW, monH;
         GetMonitorResolution(monW, monH);
@@ -805,16 +836,19 @@ void CHW::updateWindowProps(HWND hw)
     }
     else
     {
-        // Fullscreen
+        // Fullscreen: do NOT set WS_EX_TOPMOST / HWND_TOPMOST — pinning topmost
+        // blocks Alt-Tab and other windows from appearing over the game when focus is lost.
         SetWindowLongPtr(hw, GWL_STYLE, WS_POPUP | WS_VISIBLE);
-        SetWindowLongPtr(hw, GWL_EXSTYLE, WS_EX_TOPMOST);
+        LONG_PTR exStyle = GetWindowLongPtr(hw, GWL_EXSTYLE);
+        if (exStyle & WS_EX_TOPMOST)
+            SetWindowLongPtr(hw, GWL_EXSTYLE, exStyle & ~WS_EX_TOPMOST);
 
         u32 monW, monH;
         GetMonitorResolution(monW, monH);
         int monX, monY;
         GetMonitorPosition(monX, monY);
 
-        SetWindowPos(hw, HWND_TOPMOST,
+        SetWindowPos(hw, HWND_NOTOPMOST,
             monX, monY, monW, monH,
             SWP_SHOWWINDOW | SWP_NOCOPYBITS | SWP_FRAMECHANGED);
     }
@@ -983,6 +1017,16 @@ void CHW::vk_CreateSwapchain()
     scci.presentMode      = m_vkPresentMode;
     scci.clipped          = VK_TRUE;
 
+    VkSurfaceFullScreenExclusiveInfoEXT fseInfo{};
+    if (m_vkHasFullScreenExclusive)
+    {
+        fseInfo.sType = VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT;
+        fseInfo.fullScreenExclusive = (g_screenmode != 2)
+            ? VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT
+            : VK_FULL_SCREEN_EXCLUSIVE_DEFAULT_EXT;
+        scci.pNext = &fseInfo;
+    }
+
     uint32_t qfIndices[] = { m_vkGraphicsQF, m_vkPresentQF };
     if (m_vkGraphicsQF != m_vkPresentQF)
     {
@@ -1035,10 +1079,14 @@ void CHW::vk_CreateSwapchain()
     {
         vkCreateSemaphore(m_vkDevice, &sci, nullptr, &m_vkRenderFinished[i]);
     }
+
+    vk_CreateLastFrameImage();
 }
 
 void CHW::vk_DestroySwapchain()
 {
+    vk_DestroyLastFrameImage();
+
     for (auto& sem : m_vkRenderFinished)
         if (sem != VK_NULL_HANDLE) vkDestroySemaphore(m_vkDevice, sem, nullptr);
     m_vkRenderFinished.clear();
@@ -1056,6 +1104,14 @@ void CHW::vk_DestroySwapchain()
 
 void CHW::vk_RecreateSwapchain()
 {
+    if (m_hWnd && IsIconic(m_hWnd))
+        return;
+
+    VkSurfaceCapabilitiesKHR caps{};
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(m_vkPhysDevice, m_vkSurface, &caps);
+    if (caps.currentExtent.width == 0 || caps.currentExtent.height == 0)
+        return;
+
     vkDeviceWaitIdle(m_vkDevice);
     vk_DestroyFramebuffers();
     vk_DestroyDepthBuffer();
@@ -1069,6 +1125,234 @@ void CHW::vk_RecreateSwapchain()
     CRender* render = (CRender*)::Render;
     if (render && render->Target)
         render->Target->reset_end();
+}
+
+// ─── Last-frame capture image (screenshots & save thumbnails) ─────────────────
+
+void CHW::vk_CreateLastFrameImage()
+{
+    vk_DestroyLastFrameImage();
+
+    if (m_bToolMode || m_vkDevice == VK_NULL_HANDLE)
+        return;
+    if (m_vkSCExtent.width == 0 || m_vkSCExtent.height == 0 || m_vkSCFormat == VK_FORMAT_UNDEFINED)
+        return;
+
+    VkImageCreateInfo ici{};
+    ici.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    ici.imageType     = VK_IMAGE_TYPE_2D;
+    ici.format        = m_vkSCFormat;
+    ici.extent        = { m_vkSCExtent.width, m_vkSCExtent.height, 1 };
+    ici.mipLevels     = 1;
+    ici.arrayLayers   = 1;
+    ici.samples       = VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling        = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage         = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    ici.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
+    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+    if (vkCreateImage(m_vkDevice, &ici, nullptr, &m_vkLastFrameImage) != VK_SUCCESS)
+    {
+        m_vkLastFrameImage = VK_NULL_HANDLE;
+        return;
+    }
+
+    VkMemoryRequirements mr{};
+    vkGetImageMemoryRequirements(m_vkDevice, m_vkLastFrameImage, &mr);
+
+    VkMemoryAllocateInfo mai{};
+    mai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    mai.allocationSize  = mr.size;
+    mai.memoryTypeIndex = vk_FindMemoryType(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+
+    if (vkAllocateMemory(m_vkDevice, &mai, nullptr, &m_vkLastFrameMemory) != VK_SUCCESS)
+    {
+        vkDestroyImage(m_vkDevice, m_vkLastFrameImage, nullptr);
+        m_vkLastFrameImage  = VK_NULL_HANDLE;
+        m_vkLastFrameMemory = VK_NULL_HANDLE;
+        return;
+    }
+
+    vkBindImageMemory(m_vkDevice, m_vkLastFrameImage, m_vkLastFrameMemory, 0);
+
+    m_vkLastFrameExtent = m_vkSCExtent;
+    m_vkLastFrameFormat = m_vkSCFormat;
+    m_vkLastFrameLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_vkHasLastFrame    = false;
+
+    vk_SetDebugName(m_vkDevice, VK_OBJECT_TYPE_IMAGE, (uint64_t)m_vkLastFrameImage, "LastFrame Capture Image");
+}
+
+void CHW::vk_DestroyLastFrameImage()
+{
+    if (m_vkLastFrameImage != VK_NULL_HANDLE)
+    {
+        vkDestroyImage(m_vkDevice, m_vkLastFrameImage, nullptr);
+        m_vkLastFrameImage = VK_NULL_HANDLE;
+    }
+    if (m_vkLastFrameMemory != VK_NULL_HANDLE)
+    {
+        vkFreeMemory(m_vkDevice, m_vkLastFrameMemory, nullptr);
+        m_vkLastFrameMemory = VK_NULL_HANDLE;
+    }
+    m_vkLastFrameExtent = {};
+    m_vkLastFrameFormat = VK_FORMAT_UNDEFINED;
+    m_vkLastFrameLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_vkHasLastFrame    = false;
+}
+
+bool CHW::vk_ReadbackLastFrame(xr_vector<u32>& outBGRA, u32& outW, u32& outH)
+{
+    outBGRA.clear();
+    outW = 0;
+    outH = 0;
+
+    if (m_vkDevice == VK_NULL_HANDLE || m_vkLastFrameImage == VK_NULL_HANDLE || !m_vkHasLastFrame)
+        return false;
+
+    const u32 w = m_vkLastFrameExtent.width;
+    const u32 h = m_vkLastFrameExtent.height;
+    if (w == 0 || h == 0)
+        return false;
+
+    // Ensure the last submitted frame's copy into m_vkLastFrameImage has completed.
+    vkDeviceWaitIdle(m_vkDevice);
+
+    const VkDeviceSize byteSize = (VkDeviceSize)w * (VkDeviceSize)h * 4;
+
+    VkBuffer stagingBuf = VK_NULL_HANDLE;
+    VkDeviceMemory stagingMem = VK_NULL_HANDLE;
+
+    VkBufferCreateInfo bci{};
+    bci.sType       = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bci.size        = byteSize;
+    bci.usage       = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateBuffer(m_vkDevice, &bci, nullptr, &stagingBuf) != VK_SUCCESS)
+        return false;
+
+    VkMemoryRequirements mr{};
+    vkGetBufferMemoryRequirements(m_vkDevice, stagingBuf, &mr);
+
+    VkMemoryAllocateInfo mai{};
+    mai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    mai.allocationSize  = mr.size;
+    mai.memoryTypeIndex = vk_FindMemoryType(mr.memoryTypeBits,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+
+    if (vkAllocateMemory(m_vkDevice, &mai, nullptr, &stagingMem) != VK_SUCCESS)
+    {
+        vkDestroyBuffer(m_vkDevice, stagingBuf, nullptr);
+        return false;
+    }
+    vkBindBufferMemory(m_vkDevice, stagingBuf, stagingMem, 0);
+
+    VkCommandBufferAllocateInfo cbai{};
+    cbai.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    cbai.commandPool        = m_vkTransferPool;
+    cbai.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cbai.commandBufferCount = 1;
+
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    if (vkAllocateCommandBuffers(m_vkDevice, &cbai, &cmd) != VK_SUCCESS)
+    {
+        vkDestroyBuffer(m_vkDevice, stagingBuf, nullptr);
+        vkFreeMemory(m_vkDevice, stagingMem, nullptr);
+        return false;
+    }
+
+    VkCommandBufferBeginInfo bi{};
+    bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(cmd, &bi);
+
+    // Transition m_vkLastFrameImage -> TRANSFER_SRC_OPTIMAL
+    VkImageMemoryBarrier toSrc{};
+    toSrc.sType                           = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    toSrc.srcAccessMask                   = VK_ACCESS_TRANSFER_WRITE_BIT;
+    toSrc.dstAccessMask                   = VK_ACCESS_TRANSFER_READ_BIT;
+    toSrc.oldLayout                       = m_vkLastFrameLayout;
+    toSrc.newLayout                       = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    toSrc.srcQueueFamilyIndex             = VK_QUEUE_FAMILY_IGNORED;
+    toSrc.dstQueueFamilyIndex             = VK_QUEUE_FAMILY_IGNORED;
+    toSrc.image                           = m_vkLastFrameImage;
+    toSrc.subresourceRange.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
+    toSrc.subresourceRange.levelCount     = 1;
+    toSrc.subresourceRange.layerCount     = 1;
+    vkCmdPipelineBarrier(cmd,
+        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0, 0, nullptr, 0, nullptr, 1, &toSrc);
+
+    VkBufferImageCopy region{};
+    region.bufferOffset                    = 0;
+    region.bufferRowLength                 = 0;
+    region.bufferImageHeight               = 0;
+    region.imageSubresource.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
+    region.imageSubresource.mipLevel       = 0;
+    region.imageSubresource.baseArrayLayer = 0;
+    region.imageSubresource.layerCount     = 1;
+    region.imageOffset                     = { 0, 0, 0 };
+    region.imageExtent                     = { w, h, 1 };
+    vkCmdCopyImageToBuffer(cmd, m_vkLastFrameImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, stagingBuf, 1, &region);
+
+    // Transition m_vkLastFrameImage back -> TRANSFER_DST_OPTIMAL
+    VkImageMemoryBarrier toDst = toSrc;
+    toDst.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    toDst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    toDst.oldLayout     = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    toDst.newLayout     = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    vkCmdPipelineBarrier(cmd,
+        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0, 0, nullptr, 0, nullptr, 1, &toDst);
+
+    vkEndCommandBuffer(cmd);
+
+    VkSubmitInfo si{};
+    si.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    si.commandBufferCount = 1;
+    si.pCommandBuffers    = &cmd;
+    VkResult res = SubmitQueueAndWait(1, &si);
+
+    vkFreeCommandBuffers(m_vkDevice, m_vkTransferPool, 1, &cmd);
+    m_vkLastFrameLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+
+    bool ok = false;
+    if (res == VK_SUCCESS)
+    {
+        void* mapped = nullptr;
+        if (vkMapMemory(m_vkDevice, stagingMem, 0, byteSize, 0, &mapped) == VK_SUCCESS && mapped)
+        {
+            const size_t count = (size_t)w * (size_t)h;
+            outBGRA.resize(count);
+            const u32* src = static_cast<const u32*>(mapped);
+            const bool isRGBA = (m_vkLastFrameFormat == VK_FORMAT_R8G8B8A8_UNORM ||
+                                 m_vkLastFrameFormat == VK_FORMAT_R8G8B8A8_SRGB);
+            if (isRGBA)
+            {
+                for (size_t i = 0; i < count; ++i)
+                {
+                    const u32 p = src[i];
+                    const u32 r = (p & 0x000000FFu);
+                    const u32 g = (p & 0x0000FF00u);
+                    const u32 b = (p & 0x00FF0000u) >> 16;
+                    outBGRA[i] = 0xFF000000u | (r << 16) | g | b;
+                }
+            }
+            else
+            {
+                for (size_t i = 0; i < count; ++i)
+                    outBGRA[i] = src[i] | 0xFF000000u;
+            }
+            vkUnmapMemory(m_vkDevice, stagingMem);
+            outW = w;
+            outH = h;
+            ok = true;
+        }
+    }
+
+    vkDestroyBuffer(m_vkDevice, stagingBuf, nullptr);
+    vkFreeMemory(m_vkDevice, stagingMem, nullptr);
+    return ok;
 }
 
 // ─── Depth buffer ─────────────────────────────────────────────────────────────

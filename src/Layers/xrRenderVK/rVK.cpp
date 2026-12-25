@@ -1337,6 +1337,19 @@ void CRender::Render()
 
     RImplementation.o.distortion = FALSE;
 
+    // VK CRender is not registered on seqFrame, so do the OnFrame() detail work here.
+    if (details_reload_pending)
+    {
+        details_reload_pending = false;
+        if (b_loaded)
+        {
+            vkDeviceWaitIdle(HW.m_vkDevice); // old detail VB/IB may still be referenced by in-flight frames
+            details_reload(Details);
+        }
+    }
+    if (Details)
+        g_pGamePersistent->GrassBendersUpdateAnimations();
+
     RCache.set_xform_project(Device.mProject);
     RCache.set_xform_view(Device.mView);
 
@@ -1651,6 +1664,11 @@ void CRender::Render()
 
         // PART 1
         Target->phase_scene_begin();
+        if (Details)
+        {
+            vk_ScopedPass passDetails(cmd, "Detail Grass", vk_colors::GBuffer);
+            Details->Render();
+        }
         GMBase.r_dsgraph_capture_hud();
 
         if (rperf) tg.Start();
@@ -1745,6 +1763,9 @@ void CRender::Render()
     // running pre-UI. Moved out of End() (which runs post-UI).
     if (Target)
         Target->phase_gamma_correct(cmd, HW.m_vkSCImages[HW.m_vkCurrentImageIndex]);
+
+    if (Details)
+        Details->details_clear();
 
     if (rperf) msCombine = tPass.GetElapsed_sec()*1000.f;
 
@@ -2557,11 +2578,6 @@ void CRender::models_Prefetch() { Models->Prefetch(); }
 void CRender::models_PrefetchOne(LPCSTR name, bool assert) { Models->Prefetch_One(name, assert); }
 void CRender::models_Clear(BOOL b_complete) { Models->ClearPool(b_complete); }
 bool CRender::models_Exists(LPCSTR name, bool no_prefetch) { return Models->Exists(name, no_prefetch); }
-
-void CRender::TakeScreenshot(LPCSTR /*path*/, Fvector2 /*dimensions*/, DxEncoding /*encoding*/)
-{
-    // NYI under VK
-}
 
 void CRender::ScreenshotAsyncEnd(CMemoryWriter& /*memory_writer*/)
 {

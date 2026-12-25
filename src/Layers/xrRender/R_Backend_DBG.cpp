@@ -7,7 +7,7 @@ extern IC u32 GetIndexCount(D3DPRIMITIVETYPE T, u32 iPrimitiveCount);
 
 void CBackend::InitDebugDraw()
 {
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	vs_L.create(FVF::F_L, RCache.Vertex.Buffer(), RCache.Index.Buffer());
 	vs_TL.create(FVF::F_TL, RCache.Vertex.Buffer(), RCache.Index.Buffer());
 #endif
@@ -15,7 +15,7 @@ void CBackend::InitDebugDraw()
 
 void CBackend::DestroyDebugDraw()
 {
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	vs_L.destroy();
 	vs_TL.destroy();
 #endif
@@ -56,7 +56,32 @@ void CBackend::dbg_Draw(D3DPRIMITIVETYPE T, FVF::L* pVerts, int vcnt, u16* pIdx,
 	RImplementation.rmNormal();
 	set_Stencil(FALSE);
 	Render(T, vBase, 0, vcnt, iBase, pcnt);
-#elif !defined(USE_VK)
+#elif defined(USE_VK)
+	if (!vs_L || !vs_L->vb)
+		InitDebugDraw();
+	u32 vBase;
+	{
+		FVF::L* pv = (FVF::L*)Vertex.Lock(vcnt, vs_L->vb_stride, vBase);
+		for (int i = 0; i < vcnt; i++)
+			pv[i] = pVerts[i];
+		Vertex.Unlock(vcnt, vs_L->vb_stride);
+	}
+	u32 iBase;
+	{
+		const u32 count = GetIndexCountVK(T, pcnt);
+		u16* indices = Index.Lock(count, iBase);
+		for (u32 i = 0; i < count; i++)
+			indices[i] = pIdx[i];
+		Index.Unlock(count);
+	}
+	set_Geometry(vs_L);
+	set_RT(nullptr);
+	set_ZB(nullptr);
+	set_Stencil(FALSE);
+	set_CullMode(CULL_NONE);
+	RImplementation.rmNormal();
+	Render(T, vBase, 0, vcnt, iBase, pcnt);
+#else
 	OnFrameEnd					();
 	CHK_DX(HW.pDevice->SetFVF	(FVF::F_L));
 	CHK_DX(HW.pDevice->DrawIndexedPrimitiveUP(T, 0, vcnt, pcnt,
@@ -81,7 +106,25 @@ void CBackend::dbg_Draw(D3DPRIMITIVETYPE T, FVF::L* pVerts, int pcnt)
 	RImplementation.rmFar();
 	set_Stencil(FALSE);
 	Render(T, vBase, pcnt);
-#elif !defined(USE_VK)
+#elif defined(USE_VK)
+	if (!vs_L || !vs_L->vb)
+		InitDebugDraw();
+	u32 vBase;
+	{
+		const u32 count = GetIndexCountVK(T, pcnt);
+		FVF::L* pv = (FVF::L*)Vertex.Lock(count, vs_L->vb_stride, vBase);
+		for (u32 i = 0; i < count; i++)
+			pv[i] = pVerts[i];
+		Vertex.Unlock(count, vs_L->vb_stride);
+	}
+	set_Geometry(vs_L);
+	set_RT(nullptr);
+	set_ZB(nullptr);
+	set_Stencil(FALSE);
+	set_CullMode(CULL_NONE);
+	RImplementation.rmFar();
+	Render(T, vBase, pcnt);
+#else
 	OnFrameEnd();
 	CHK_DX(HW.pDevice->SetFVF(FVF::F_L));
 	CHK_DX(HW.pDevice->DrawPrimitiveUP(T, pcnt, pVerts, sizeof(FVF::L)));
@@ -110,7 +153,7 @@ void CBackend::dbg_DrawOBB(Fmatrix& T, Fvector& half_dim, u32 C)
 		0,1,  1,2,  2,3,  3,0,  4,5,  5,6,  6,7,  7,4,  1,5,  2,6,  3,7,  0,4
 	};
 	set_xform_world	(mL2W_Transform);
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 		RCache.set_c("tfactor", float(color_get_R(C)) / 255.f, float(color_get_G(C)) / 255.f, \
 			float(color_get_B(C)) / 255.f, float(color_get_A(C)) / 255.f);
 #endif // !USE_DX11
@@ -124,7 +167,7 @@ void CBackend::dbg_DrawTRI	(Fmatrix& T, Fvector& p1, Fvector& p2, Fvector& p3, u
 	tri[2].p = p3; tri[2].color = C;
 
 	set_xform_world	(T);
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	RCache.set_c("tfactor", float(color_get_R(C)) / 255.f, float(color_get_G(C)) / 255.f, \
 		float(color_get_B(C)) / 255.f, float(color_get_A(C)) / 255.f);
 #endif // !USE_DX11
@@ -137,7 +180,7 @@ void CBackend::dbg_DrawLINE(Fmatrix& T, Fvector& p1, Fvector& p2, u32 C)
 	line[1].p = p2; line[1].color = C;
 
 	set_xform_world	(T);
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	RCache.set_c("tfactor", float(color_get_R(C)) / 255.f, float(color_get_G(C)) / 255.f, \
 		float(color_get_B(C)) / 255.f, float(color_get_A(C)) / 255.f);
 #endif // !USE_DX11
@@ -224,7 +267,7 @@ void CBackend::dbg_DrawEllipse(Fmatrix& T, u32 C)
 	}
 
 	set_xform_world(T);
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	RCache.set_c("tfactor", float(color_get_R(C)) / 255.f, float(color_get_G(C)) / 255.f, \
 		float(color_get_B(C)) / 255.f, float(color_get_A(C)) / 255.f);
 #endif // !USE_DX11

@@ -849,7 +849,7 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 			PROF_EVENT("Render Cascade: SMAP dynamic render");
 			const bool bDynDeferred = cascade.GMCascade.RGraph.mapDynamicPasses[0][0].size() || cascade.GMCascade.RGraph.mapDynamicPasses[0][1].size();
 			const bool bDynForward  = cascade.GMCascade.RGraph.mapDynamicPasses[1][0].size() || cascade.GMCascade.RGraph.mapDynamicSorted.Sorted.size();
-			const bool bGrass       = psDeviceFlags2.test(rsGrassShadow) && cascade_ind <= ps_ssfx_grass_shadows.x;
+			const bool bGrass       = Details && Details->dtSlots && psDeviceFlags2.test(rsGrassShadow) && cascade_ind < ps_ssfx_grass_shadows.x;
 
 			if (bDynDeferred || bDynForward || bGrass)
 			{

@@ -90,6 +90,7 @@ public:
         VkPipelineLayout                  layout     = VK_NULL_HANDLE;
         std::vector<VkDescriptorSetLayout> setLayouts; // one per descriptor set index
         std::vector<uint32_t>             dynamicUniformBindings; // sorted list of uniform bindings expected
+        std::vector<uint32_t>             storageBindings;        // sorted dynamic storage-buffer bindings (VS StructuredBuffer)
         bool                              validBindings[128] = {false}; // fast lookup for active shader bindings
 
         struct SamplerBinding { uint32_t binding; VkNamedSampler kind; std::string name; };

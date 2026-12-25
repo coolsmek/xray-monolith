@@ -139,6 +139,17 @@ ID3DState* ID3DState::Create(const SimulatorStates& state_code)
 
     for (const auto& S : states)
     {
+        if (S.type == 2) // SamplerState: v1 = stage, v2 = D3DSAMP_*, v3 = value
+        {
+            if (S.v1 < 16 && (S.v2 == D3DSAMP_ADDRESSU || S.v2 == D3DSAMP_ADDRESSV))
+            {
+                if (S.v3 == D3DTADDRESS_CLAMP)
+                    out->sampler_clamp_mask |= (1u << S.v1);
+                else
+                    out->sampler_clamp_mask &= ~(1u << S.v1);
+            }
+            continue;
+        }
         if (S.type != 0) continue; // RenderState only
         switch (S.v1)
         {
@@ -289,6 +300,11 @@ void CBackend::set_States(ID3DState* _state)
         PGO(Msg("PGO:state_block"));
 #ifdef DEBUG
         stat.states++;
+#endif
+#if defined(USE_VK)
+        const u32 oldClamp = m_ctx->state ? m_ctx->state->sampler_clamp_mask : 0u;
+        if (oldClamp != _state->sampler_clamp_mask)
+            m_ctx->m_texturesDirty = true;
 #endif
         m_ctx->state = _state;
     }

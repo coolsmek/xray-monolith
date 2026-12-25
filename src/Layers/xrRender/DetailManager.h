@@ -243,7 +243,7 @@ public:
 
 	// Hardware processor
 	u32 hw_BatchSize;
-#if !defined(USE_DX11)	
+#if !defined(USE_DX11) && !defined(USE_VK)
 	ref_geom hw_Geom;	
 	ID3DVertexBuffer* hw_VB;
 	ID3DIndexBuffer* hw_IB;
@@ -266,7 +266,7 @@ public:
 	xr_map<u32, ID3D11Buffer*> detailBuffer_map;
 #endif
 
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	void hw_Render_dump(const Fvector4 &consts, const Fvector4 &wave, const Fvector4 &wind, const Fvector4& prev_wave, const Fvector4& prev_wind, u32 var_id, u32 lod_id, light* L = nullptr);
 #else	//	USE_DX10
 	void hw_Render_dump(ref_constant array, u32 var_id, u32 lod_id, u32 c_base, light* L = nullptr);

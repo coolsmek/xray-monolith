@@ -179,7 +179,7 @@
       <LanguageStandard>stdcpp17</LanguageStandard>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>vulkan-1.lib;shaderc_shared.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>vulkan-1.lib;shaderc_shared.lib;windowscodecs.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(SolutionDir)3rd party\luajit-2\src\;$(xrSdkDir)libraries\x64;$(xrLibDir);$(XRAY_16X_LIBS)OpenAutomate\libraries;$(SolutionDir)x64\Release;$(xrGameDir)bin_dbg;$(VULKAN_SDK)\Lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <SubSystem>NotSet</SubSystem>
       <LargeAddressAware>true</LargeAddressAware>
@@ -213,7 +213,7 @@
       <LanguageStandard>stdcpp17</LanguageStandard>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>vulkan-1.lib;shaderc_shared.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>vulkan-1.lib;shaderc_shared.lib;windowscodecs.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(SolutionDir)3rd party\luajit-2\src\;$(xrSdkDir)libraries\x64;$(xrLibDir);$(XRAY_16X_LIBS)OpenAutomate\libraries;$(SolutionDir)x64\Release;$(xrGameDir)bin_dbg;$(VULKAN_SDK)\Lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <SubSystem>NotSet</SubSystem>
       <LargeAddressAware>true</LargeAddressAware>
@@ -252,7 +252,7 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>vulkan-1.lib;shaderc_shared.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>vulkan-1.lib;shaderc_shared.lib;windowscodecs.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(SolutionDir)3rd party\luajit-2\src\;$(xrSdkDir)libraries\x64;$(xrLibDir);$(XRAY_16X_LIBS)OpenAutomate\libraries;$(SolutionDir)x64\Release;$(xrGameDir)bin_dbg;$(VULKAN_SDK)\Lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <SubSystem>NotSet</SubSystem>
       <LargeAddressAware>true</LargeAddressAware>
@@ -296,7 +296,7 @@ xcopy /Y /D "$(VULKAN_SDK)\Bin\shaderc_shared.dll" "$(xrGameDir)bin_dbg\$(Platfo
       <FunctionLevelLinking>true</FunctionLevelLinking>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>vulkan-1.lib;shaderc_shared.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>vulkan-1.lib;shaderc_shared.lib;windowscodecs.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(SolutionDir)3rd party\luajit-2\src\;$(xrSdkDir)libraries\x64;$(xrLibDir);$(XRAY_16X_LIBS)OpenAutomate\libraries;$(SolutionDir)x64\Release;$(xrGameDir)bin_dbg;$(VULKAN_SDK)\Lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <SubSystem>NotSet</SubSystem>
       <LargeAddressAware>true</LargeAddressAware>
@@ -335,7 +335,7 @@ xcopy /Y /D "$(VULKAN_SDK)\Bin\shaderc_shared.dll" "$(xrGameDir)bin_dbg\$(Platfo
       <FunctionLevelLinking>true</FunctionLevelLinking>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>vulkan-1.lib;shaderc_shared.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>vulkan-1.lib;shaderc_shared.lib;windowscodecs.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(SolutionDir)3rd party\luajit-2\src\;$(xrSdkDir)libraries\x64;$(xrLibDir);$(XRAY_16X_LIBS)OpenAutomate\libraries;$(SolutionDir)x64\Release;$(xrGameDir)bin_dbg;$(VULKAN_SDK)\Lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <SubSystem>NotSet</SubSystem>
       <LargeAddressAware>true</LargeAddressAware>
@@ -370,7 +370,7 @@ xcopy /Y /D "$(VULKAN_SDK)\Bin\shaderc_shared.dll" "$(xrGameDir)bin_dbg\$(Platfo
       <LanguageStandard>stdcpp17</LanguageStandard>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>vulkan-1.lib;shaderc_shared.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>vulkan-1.lib;shaderc_shared.lib;windowscodecs.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(SolutionDir)3rd party\luajit-2\src\;$(xrSdkDir)libraries\x64;$(xrLibDir);$(XRAY_16X_LIBS)OpenAutomate\libraries;$(SolutionDir)x64\Release;$(xrGameDir)bin_dbg;$(VULKAN_SDK)\Lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <SubSystem>NotSet</SubSystem>
       <LargeAddressAware>true</LargeAddressAware>
@@ -592,6 +592,7 @@ xcopy /Y /D "$(VULKAN_SDK)\Bin\shaderc_shared.dll" "$(xrGameDir)bin_dbg\$(Platfo
     <ClInclude Include="RenderTarget\vk_LayoutTransitions.h" />
     <ClInclude Include="RenderTarget\vk_RenderTarget.h" />
     <ClInclude Include="Resources\vk_BufferUtils.h" />
+    <ClInclude Include="Resources\vk_BC1Encoder.h" />
     <ClInclude Include="Resources\vk_ResourceManager.h" />
     <ClInclude Include="Resources\vk_Shader.h" />
     <ClInclude Include="Resources\vk_ShaderPath.h" />
@@ -836,6 +837,7 @@ xcopy /Y /D "$(VULKAN_SDK)\Bin\shaderc_shared.dll" "$(xrGameDir)bin_dbg\$(Platfo
     <ClCompile Include="RenderTarget\vk_RenderTarget.cpp" />
     <ClCompile Include="Tools\vk_ToolSceneRenderer.cpp" />
     <ClCompile Include="Resources\vk_BufferUtils.cpp" />
+    <ClCompile Include="Resources\vk_BC1Encoder.cpp" />
     <ClCompile Include="Resources\vk_ResourceManager.cpp" />
     <ClCompile Include="Resources\vk_ComputeShader.cpp" />
     <ClCompile Include="Resources\vk_ShaderCompiler.cpp" />
@@ -854,12 +856,13 @@ xcopy /Y /D "$(VULKAN_SDK)\Bin\shaderc_shared.dll" "$(xrGameDir)bin_dbg\$(Platfo
     <ClCompile Include="vkRenderDeviceRender.cpp" />
     <ClCompile Include="vk_FontRender.cpp" />
     <ClCompile Include="vk_UIRender.cpp" />
+    <ClCompile Include="vkDebugRender.cpp" />
     <ClCompile Include="vk_ImGuiRender.cpp" />
     <ClCompile Include="vk_EnvironmentRender.cpp" />
     <ClCompile Include="vk_WallMarkArray.cpp" />
     <ClCompile Include="vk_UIShader.cpp" />
     <ClCompile Include="vk_D3DUtils_stubs.cpp" />
-    <ClCompile Include="vk_DetailManager_stubs.cpp" />
+    <ClCompile Include="vk_DetailManager_VS.cpp" />
     <ClCompile Include="vk_dxRenderFactory_compat.cpp">
       <!-- No PCH: avoids pulling in vkRenderFactory.h which conflicts with dxRenderFactory RenderFactoryImpl -->
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">NotUsing</PrecompiledHeader>

@@ -3,6 +3,7 @@
 
 #include "stdafx.h"
 #include "vkRenderDeviceRender.h"
+#include "vkDebugRender.h"
 #include "../xrRender/ResourceManager.h"
 #include "../../Include/xrRender/UIRender.h"
 #include "RenderTarget/vk_LayoutTransitions.h"
@@ -131,6 +132,7 @@ void vkRenderDeviceRender::CreateForTool(HWND hWnd, u32& dwWidth, u32& dwHeight,
 
 void vkRenderDeviceRender::OnDeviceDestroy(BOOL bKeepTextures)
 {
+    DebugRenderImpl.OnDeviceDestroy();
     Resources->OnDeviceDestroy(bKeepTextures);
     RCache.OnDeviceDestroy();
 }
@@ -266,6 +268,10 @@ void vkRenderDeviceRender::Begin()
     // If vkAcquireNextImageKHR fails, this prevents rendering code from using a stale command buffer.
     RCache.OnFrameBegin(VK_NULL_HANDLE, 0);
 
+    // Skip rendering while minimized (0x0 surface extent cannot be acquired or recreated)
+    if (HW.m_hWnd && IsIconic(HW.m_hWnd))
+        return;
+
     const uint32_t frameSlot = HW.m_vkCurrentFrame % CHW::MAX_FRAMES_IN_FLIGHT;
     const bool perf = !!strstr(Core.Params, "-vk_frame_perf");
 
@@ -291,7 +297,7 @@ void vkRenderDeviceRender::Begin()
         Msg("  VK-FRAME  f%u fence=%.3f xfer=%.3f acquire=%.3f",
             Device.dwFrame, msFence, msXfer, msAcquire);
 
-    if (res == VK_ERROR_OUT_OF_DATE_KHR)
+    if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT)
     {
         HW.vk_RecreateSwapchain();
         return; // Will try again next frame
@@ -452,13 +458,54 @@ void vkRenderDeviceRender::End()
     const uint32_t frameSlot = HW.m_vkCurrentFrame % CHW::MAX_FRAMES_IN_FLIGHT;
     const uint32_t imageIndex = HW.m_vkCurrentImageIndex;
 
-    // 1. Transition Swapchain image from COLOR_ATTACHMENT_OPTIMAL to PRESENT_SRC_KHR
-    // 1. Transition Swapchain image from COLOR_ATTACHMENT_OPTIMAL to PRESENT_SRC_KHR
-    vk_TransitionImageLayout(
-        cmd, HW.m_vkSCImages[imageIndex], VK_IMAGE_ASPECT_COLOR_BIT,
-        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,
-        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_2_NONE);
+    // 1. Capture presented frame into persistent last-frame image (for screenshots / save thumbnails)
+    //    and transition swapchain image to PRESENT_SRC_KHR.
+    if (HW.m_vkLastFrameImage != VK_NULL_HANDLE &&
+        HW.m_vkLastFrameExtent.width == HW.m_vkSCExtent.width &&
+        HW.m_vkLastFrameExtent.height == HW.m_vkSCExtent.height &&
+        HW.m_vkSCExtent.width > 0 && HW.m_vkSCExtent.height > 0)
+    {
+        vk_TransitionImageLayout(
+            cmd, HW.m_vkSCImages[imageIndex], VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+
+        vk_TransitionImageLayout(
+            cmd, HW.m_vkLastFrameImage, VK_IMAGE_ASPECT_COLOR_BIT,
+            HW.m_vkLastFrameLayout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+            VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+
+        VkImageCopy copyRegion{};
+        copyRegion.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        copyRegion.srcSubresource.layerCount = 1;
+        copyRegion.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        copyRegion.dstSubresource.layerCount = 1;
+        copyRegion.extent                    = { HW.m_vkSCExtent.width, HW.m_vkSCExtent.height, 1 };
+        vkCmdCopyImage(
+            cmd,
+            HW.m_vkSCImages[imageIndex], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            HW.m_vkLastFrameImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            1, &copyRegion);
+
+        HW.m_vkLastFrameLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        HW.m_vkHasLastFrame    = true;
+
+        vk_TransitionImageLayout(
+            cmd, HW.m_vkSCImages[imageIndex], VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+            VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,
+            VK_ACCESS_2_TRANSFER_READ_BIT, VK_ACCESS_2_NONE);
+    }
+    else
+    {
+        vk_TransitionImageLayout(
+            cmd, HW.m_vkSCImages[imageIndex], VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,
+            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_2_NONE);
+    }
 
     // End top-level Frame label scope
     if (g_vkCmdEndDebugUtilsLabelEXT)
@@ -512,6 +559,6 @@ void vkRenderDeviceRender::End()
             Device.dwFrame, tag, msFrame, instFps, msSubmit, msPresent);
     }
 
-    if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR)
+    if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR || res == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT)
         HW.vk_RecreateSwapchain();
 }

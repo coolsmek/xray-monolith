@@ -607,7 +607,7 @@ static uint32_t FindReflectionLocation(const std::vector<vk_ShaderReflectionInpu
             }
             break;
         case 10: // COLOR
-            fieldNames = {"Color", "col"};
+            fieldNames = {"Color", "col", "C"};
             break;
         default:
             break;
@@ -825,6 +825,8 @@ vk_PipelineCacheManager::PipelineEntry vk_PipelineCacheManager::CompilePipeline(
         lastSet = b.set; lastBinding = b.binding;
         if (b.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER || b.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC) // Track uniform buffers
             entry.dynamicUniformBindings.push_back(b.binding);
+        else if (b.type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC)
+            entry.storageBindings.push_back(b.binding);
     }
 
     // 2. Shader stage create infos

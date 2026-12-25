@@ -22,14 +22,16 @@
 #include "../../xrRender/xrRender_console.h" // ps_r2_img_exposure / ps_r2_img_gamma / ps_r2_img_saturation
 extern ENGINE_API float psHUD_FOV;
 
-VkSampler g_smp_nofilter = VK_NULL_HANDLE;
-VkSampler g_smp_linear   = VK_NULL_HANDLE;
-VkSampler g_smp_rtlinear = VK_NULL_HANDLE;
-VkSampler g_smp_base     = VK_NULL_HANDLE;
-VkSampler g_smp_material = VK_NULL_HANDLE;
-VkSampler g_smp_smap     = VK_NULL_HANDLE;
-VkSampler g_smp_jitter   = VK_NULL_HANDLE;
-VkSampler g_smp_point    = VK_NULL_HANDLE;
+VkSampler g_smp_nofilter     = VK_NULL_HANDLE;
+VkSampler g_smp_linear       = VK_NULL_HANDLE;
+VkSampler g_smp_linear_clamp = VK_NULL_HANDLE;
+VkSampler g_smp_rtlinear     = VK_NULL_HANDLE;
+VkSampler g_smp_base         = VK_NULL_HANDLE;
+VkSampler g_smp_base_clamp   = VK_NULL_HANDLE;
+VkSampler g_smp_material     = VK_NULL_HANDLE;
+VkSampler g_smp_smap         = VK_NULL_HANDLE;
+VkSampler g_smp_jitter       = VK_NULL_HANDLE;
+VkSampler g_smp_point        = VK_NULL_HANDLE;
 
 static VkSampler CreateSamplerVK(VkFilter filter,
                                  VkSamplerAddressMode addrUV,
@@ -153,14 +155,16 @@ CRenderTarget::CRenderTarget()
     }
 
     // Standard DX10/11 named samplers (matching Blender_Recorder_R3.cpp::r_dx10Sampler)
-    g_smp_nofilter = CreateSamplerVK(VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,   VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,   VK_SAMPLER_MIPMAP_MODE_NEAREST, 0.0f);
-    g_smp_rtlinear = CreateSamplerVK(VK_FILTER_LINEAR,  VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,   VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,   VK_SAMPLER_MIPMAP_MODE_NEAREST, 0.0f);
-    g_smp_linear   = CreateSamplerVK(VK_FILTER_LINEAR,  VK_SAMPLER_ADDRESS_MODE_REPEAT,          VK_SAMPLER_ADDRESS_MODE_REPEAT,          VK_SAMPLER_MIPMAP_MODE_LINEAR,  VK_LOD_CLAMP_NONE);
-    g_smp_base     = CreateSamplerVK(VK_FILTER_LINEAR,  VK_SAMPLER_ADDRESS_MODE_REPEAT,          VK_SAMPLER_ADDRESS_MODE_REPEAT,          VK_SAMPLER_MIPMAP_MODE_LINEAR,  VK_LOD_CLAMP_NONE, false, true);
-    g_smp_material = CreateSamplerVK(VK_FILTER_LINEAR,  VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,   VK_SAMPLER_ADDRESS_MODE_REPEAT,          VK_SAMPLER_MIPMAP_MODE_NEAREST, 0.0f);
-    g_smp_smap     = CreateSamplerVK(VK_FILTER_LINEAR,  VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, VK_SAMPLER_MIPMAP_MODE_NEAREST, 0.0f, true);
-    g_smp_jitter   = CreateSamplerVK(VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_REPEAT,          VK_SAMPLER_ADDRESS_MODE_REPEAT,          VK_SAMPLER_MIPMAP_MODE_NEAREST, 0.0f);
-    g_smp_point    = CreateSamplerVK(VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_REPEAT,          VK_SAMPLER_ADDRESS_MODE_REPEAT,          VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_LOD_CLAMP_NONE);
+    g_smp_nofilter     = CreateSamplerVK(VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,   VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,   VK_SAMPLER_MIPMAP_MODE_NEAREST, 0.0f);
+    g_smp_rtlinear     = CreateSamplerVK(VK_FILTER_LINEAR,  VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,   VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,   VK_SAMPLER_MIPMAP_MODE_NEAREST, 0.0f);
+    g_smp_linear       = CreateSamplerVK(VK_FILTER_LINEAR,  VK_SAMPLER_ADDRESS_MODE_REPEAT,          VK_SAMPLER_ADDRESS_MODE_REPEAT,          VK_SAMPLER_MIPMAP_MODE_LINEAR,  VK_LOD_CLAMP_NONE);
+    g_smp_linear_clamp = CreateSamplerVK(VK_FILTER_LINEAR,  VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,   VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,   VK_SAMPLER_MIPMAP_MODE_LINEAR,  VK_LOD_CLAMP_NONE);
+    g_smp_base         = CreateSamplerVK(VK_FILTER_LINEAR,  VK_SAMPLER_ADDRESS_MODE_REPEAT,          VK_SAMPLER_ADDRESS_MODE_REPEAT,          VK_SAMPLER_MIPMAP_MODE_LINEAR,  VK_LOD_CLAMP_NONE, false, true);
+    g_smp_base_clamp   = CreateSamplerVK(VK_FILTER_LINEAR,  VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,   VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,   VK_SAMPLER_MIPMAP_MODE_LINEAR,  VK_LOD_CLAMP_NONE, false, true);
+    g_smp_material     = CreateSamplerVK(VK_FILTER_LINEAR,  VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,   VK_SAMPLER_ADDRESS_MODE_REPEAT,          VK_SAMPLER_MIPMAP_MODE_NEAREST, 0.0f);
+    g_smp_smap         = CreateSamplerVK(VK_FILTER_LINEAR,  VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, VK_SAMPLER_MIPMAP_MODE_NEAREST, 0.0f, true);
+    g_smp_jitter       = CreateSamplerVK(VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_REPEAT,          VK_SAMPLER_ADDRESS_MODE_REPEAT,          VK_SAMPLER_MIPMAP_MODE_NEAREST, 0.0f);
+    g_smp_point        = CreateSamplerVK(VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_REPEAT,          VK_SAMPLER_ADDRESS_MODE_REPEAT,          VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_LOD_CLAMP_NONE);
 
     Msg("* [RT] render targets created, setting up depth buffer");
 
@@ -305,14 +309,16 @@ CRenderTarget::~CRenderTarget()
         delete m_material_lut_wrapper;
     }
 
-    if (g_smp_nofilter) { vkDestroySampler(HW.m_vkDevice, g_smp_nofilter, nullptr); g_smp_nofilter = VK_NULL_HANDLE; }
-    if (g_smp_linear)   { vkDestroySampler(HW.m_vkDevice, g_smp_linear,   nullptr); g_smp_linear   = VK_NULL_HANDLE; }
-    if (g_smp_rtlinear) { vkDestroySampler(HW.m_vkDevice, g_smp_rtlinear, nullptr); g_smp_rtlinear = VK_NULL_HANDLE; }
-    if (g_smp_base)     { vkDestroySampler(HW.m_vkDevice, g_smp_base,     nullptr); g_smp_base     = VK_NULL_HANDLE; }
-    if (g_smp_material) { vkDestroySampler(HW.m_vkDevice, g_smp_material, nullptr); g_smp_material = VK_NULL_HANDLE; }
-    if (g_smp_smap)     { vkDestroySampler(HW.m_vkDevice, g_smp_smap,     nullptr); g_smp_smap     = VK_NULL_HANDLE; }
-    if (g_smp_jitter)   { vkDestroySampler(HW.m_vkDevice, g_smp_jitter,   nullptr); g_smp_jitter   = VK_NULL_HANDLE; }
-    if (g_smp_point)    { vkDestroySampler(HW.m_vkDevice, g_smp_point,    nullptr); g_smp_point    = VK_NULL_HANDLE; }
+    if (g_smp_nofilter)     { vkDestroySampler(HW.m_vkDevice, g_smp_nofilter,     nullptr); g_smp_nofilter     = VK_NULL_HANDLE; }
+    if (g_smp_linear)       { vkDestroySampler(HW.m_vkDevice, g_smp_linear,       nullptr); g_smp_linear       = VK_NULL_HANDLE; }
+    if (g_smp_linear_clamp) { vkDestroySampler(HW.m_vkDevice, g_smp_linear_clamp, nullptr); g_smp_linear_clamp = VK_NULL_HANDLE; }
+    if (g_smp_rtlinear)     { vkDestroySampler(HW.m_vkDevice, g_smp_rtlinear,     nullptr); g_smp_rtlinear     = VK_NULL_HANDLE; }
+    if (g_smp_base)         { vkDestroySampler(HW.m_vkDevice, g_smp_base,         nullptr); g_smp_base         = VK_NULL_HANDLE; }
+    if (g_smp_base_clamp)   { vkDestroySampler(HW.m_vkDevice, g_smp_base_clamp,   nullptr); g_smp_base_clamp   = VK_NULL_HANDLE; }
+    if (g_smp_material)     { vkDestroySampler(HW.m_vkDevice, g_smp_material,     nullptr); g_smp_material     = VK_NULL_HANDLE; }
+    if (g_smp_smap)         { vkDestroySampler(HW.m_vkDevice, g_smp_smap,         nullptr); g_smp_smap         = VK_NULL_HANDLE; }
+    if (g_smp_jitter)       { vkDestroySampler(HW.m_vkDevice, g_smp_jitter,       nullptr); g_smp_jitter       = VK_NULL_HANDLE; }
+    if (g_smp_point)        { vkDestroySampler(HW.m_vkDevice, g_smp_point,        nullptr); g_smp_point        = VK_NULL_HANDLE; }
 
     // pZB and rt_smap_dsv are non-owning wrappers — do NOT destroy here.
 }

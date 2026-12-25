@@ -14,6 +14,7 @@ struct VkRecordContext {
         u32 cbvOffsets[128] = { 0 };
         VkImageView views[128] = { VK_NULL_HANDLE };
         VkSampler samplers[128] = { VK_NULL_HANDLE };
+        VkBuffer storageBuffers[128] = { VK_NULL_HANDLE };
     } s_cache;
 
     VkDescriptorSet s_lastBoundSet = VK_NULL_HANDLE;
@@ -58,6 +59,9 @@ struct VkRecordContext {
     ID3DVertexBuffer* vb = nullptr;
     ID3DIndexBuffer* ib = nullptr;
     u32 vb_stride = 0;
+    // VS StructuredBuffer (STORAGE_BUFFER_DYNAMIC at VK_VS_STORAGE_BINDING), set via vk_SetVSStorageBuffer
+    VkBuffer vsStorageBuffer = VK_NULL_HANDLE;
+    u32      vsStorageOffset = 0;
     // Tracks what is actually bound at binding 0 in m_activeCmdBuffer (reset on cmdbuf switch / InvalidateCtx / ExecuteCommands)
     VkBuffer m_cmdBoundVB = VK_NULL_HANDLE;
     u32      m_cmdBoundVBStride = 0;
@@ -141,8 +145,10 @@ extern PFN_vkCmdSetStencilReference    g_vkCmdSetStencilReference;
 
 extern VkSampler g_smp_nofilter;
 extern VkSampler g_smp_linear;
+extern VkSampler g_smp_linear_clamp;
 extern VkSampler g_smp_rtlinear;
 extern VkSampler g_smp_base;
+extern VkSampler g_smp_base_clamp;
 extern VkSampler g_smp_material;
 extern VkSampler g_smp_smap;
 extern VkSampler g_smp_jitter;
@@ -638,17 +644,29 @@ IC void CBackend::set_ColorWriteEnable(u32 _mask)
 IC void CBackend::set_Scissor(Irect* R)
 {
     if (!m_ctx->m_activeCmdBuffer) return;
+    VkExtent2D ext = HW.m_vkSCExtent;
+    if (m_ctx->pRT[0])
+    {
+        auto* rtv = static_cast<VkRTVWrapper*>(m_ctx->pRT[0]);
+        if (rtv->width > 0 && rtv->height > 0)
+            ext = { rtv->width, rtv->height };
+    }
     if (R)
     {
-        VkRect2D sc;
-        sc.offset        = { 0, 0 };
-        sc.extent        = HW.m_vkSCExtent; // Force full screen scissor fallback for diagnostics
+        const int x1 = std::clamp(R->x1, 0, (int)ext.width);
+        const int y1 = std::clamp(R->y1, 0, (int)ext.height);
+        const int x2 = std::clamp(R->x2, x1, (int)ext.width);
+        const int y2 = std::clamp(R->y2, y1, (int)ext.height);
+        VkRect2D sc{};
+        sc.offset        = { x1, y1 };
+        sc.extent.width  = (uint32_t)(x2 - x1);
+        sc.extent.height = (uint32_t)(y2 - y1);
         vkCmdSetScissor(m_ctx->m_activeCmdBuffer, 0, 1, &sc);
     }
     else
     {
         VkRect2D full{};
-        full.extent = HW.m_vkSCExtent;
+        full.extent = ext;
         vkCmdSetScissor(m_ctx->m_activeCmdBuffer, 0, 1, &full);
     }
 }
@@ -729,6 +747,7 @@ IC void vk_FlushDescriptors(VkCommandBuffer cmd)
         Memory.mem_fill(ctx->s_cache.cbvOffsets, 0xFF, sizeof(ctx->s_cache.cbvOffsets));
         Memory.mem_fill(ctx->s_cache.views, 0, sizeof(ctx->s_cache.views));
         Memory.mem_fill(ctx->s_cache.samplers, 0, sizeof(ctx->s_cache.samplers));
+        Memory.mem_fill(ctx->s_cache.storageBuffers, 0, sizeof(ctx->s_cache.storageBuffers));
     };
 
     bool bDirtyPush = false;
@@ -867,6 +886,28 @@ IC void vk_FlushDescriptors(VkCommandBuffer cmd)
         dynRanges.push_back(range);
     }
 
+    // 2a'. Dynamic storage buffers (VS StructuredBuffer). Their bindings (VK_VS_STORAGE_BINDING)
+    // sit above every UBO binding, so appending their offsets keeps Vulkan's required
+    // binding-number ordering of dynamic offsets.
+    for (uint32_t bindingIdx : entry.storageBindings)
+    {
+        VkBuffer sbuf   = ctx->vsStorageBuffer;
+        uint32_t offset = ctx->vsStorageOffset;
+        if (sbuf == VK_NULL_HANDLE)
+        {
+            sbuf   = DescriptorManager.GetCurrentInstanceBuffer();
+            offset = 0;
+        }
+
+        if (ctx->s_cache.storageBuffers[bindingIdx] != sbuf) {
+            ctx->s_cache.storageBuffers[bindingIdx] = sbuf;
+            bDirtyPush = true;
+        }
+
+        hash_combine((uint64_t)sbuf);
+        dynOffsets.push_back(offset);
+    }
+
     // 2b. Textures & Samplers (Resolve and Cache only if dirty)
     if (ctx->m_texturesDirty || layoutChanged)
     {
@@ -897,20 +938,25 @@ IC void vk_FlushDescriptors(VkCommandBuffer cmd)
             }
         }
 
+        const u32 clampMask = ctx->state ? ctx->state->sampler_clamp_mask : 0u;
         for (const auto& sb : entry.samplerBindings)
         {
-            // Resolve DX10/11 named samplers directly (independent of texture slot indices).
+            const bool clamped = (sb.binding >= 72 && sb.binding < 88) &&
+                                 ((clampMask & (1u << (sb.binding - 72))) != 0);
+
+            // Resolve DX10/11 named samplers directly (independent of texture slot indices),
+            // honoring per-pass D3DTADDRESS_CLAMP overrides (e.g. hud_default.s :clamp()).
             VkSampler s = VK_NULL_HANDLE;
             switch (sb.kind)
             {
             case VkNamedSampler::NoFilter: s = g_smp_nofilter; break;
             case VkNamedSampler::RTLinear: s = g_smp_rtlinear; break;
-            case VkNamedSampler::Linear:   s = g_smp_linear;   break;
-            case VkNamedSampler::Base:     s = g_smp_base;     break;
+            case VkNamedSampler::Linear:   s = clamped ? g_smp_linear_clamp : g_smp_linear; break;
+            case VkNamedSampler::Base:     s = clamped ? g_smp_base_clamp   : g_smp_base;   break;
             case VkNamedSampler::Material: s = g_smp_material; break;
             case VkNamedSampler::Smap:     s = g_smp_smap;     break;
-            case VkNamedSampler::Jitter:   s = g_smp_jitter;   break;
-            case VkNamedSampler::Point:    s = g_smp_point;    break;
+            case VkNamedSampler::Jitter:   s = clamped ? g_smp_nofilter     : g_smp_jitter; break;
+            case VkNamedSampler::Point:    s = clamped ? g_smp_nofilter     : g_smp_point;  break;
             case VkNamedSampler::SlotFallback:
             default: break;
             }
@@ -1002,6 +1048,24 @@ IC void vk_FlushDescriptors(VkCommandBuffer cmd)
                     w.dstArrayElement = 0;
                     w.descriptorCount = 1;
                     w.descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+                    w.pBufferInfo     = &bufInfos.back();
+                    writes.push_back(w);
+                }
+
+                for (uint32_t bindingIdx : entry.storageBindings) {
+                    VkDescriptorBufferInfo bi{};
+                    bi.buffer = ctx->s_cache.storageBuffers[bindingIdx];
+                    bi.offset = 0;
+                    bi.range  = VK_INSTANCE_RING_DRAW_RANGE;
+                    bufInfos.push_back(bi);
+
+                    VkWriteDescriptorSet w{};
+                    w.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                    w.dstSet          = set;
+                    w.dstBinding      = bindingIdx;
+                    w.dstArrayElement = 0;
+                    w.descriptorCount = 1;
+                    w.descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC;
                     w.pBufferInfo     = &bufInfos.back();
                     writes.push_back(w);
                 }
@@ -1098,6 +1162,11 @@ IC void CBackend::Compute(UINT ThreadGroupCountX, UINT ThreadGroupCountY, UINT T
 }
 
 IC void CBackend::Render(D3DPRIMITIVETYPE _T, u32 baseV, u32 startV, u32 countV, u32 startI, u32 PC)
+{
+    RenderInstancedIndexed(_T, baseV, startV, countV, startI, PC, 1, 0);
+}
+
+IC void CBackend::RenderInstancedIndexed(D3DPRIMITIVETYPE _T, u32 baseV, u32 startV, u32 countV, u32 startI, u32 PC, u32 instanceCount, u32 startInstanceLocation)
 {
     if (!m_ctx->m_activeCmdBuffer) return;
 
@@ -1199,14 +1268,14 @@ IC void CBackend::Render(D3DPRIMITIVETYPE _T, u32 baseV, u32 startV, u32 countV,
 #endif
 
     // Dispatch indexed drawing execution command
-    vkCmdDrawIndexed(m_ctx->m_activeCmdBuffer, iIndexCount, 1, startI, baseV, 0);
+    vkCmdDrawIndexed(m_ctx->m_activeCmdBuffer, iIndexCount, instanceCount, startI, baseV, startInstanceLocation);
     
     u64 d = dp ? CPU::GetCLK() : 0;
     if (dp) { g_tBind += b - a; g_tFlush += c - b; g_tDraw += d - c; ++g_nDraw; }
 
     m_ctx->stat_calls++;
-    m_ctx->stat_verts += countV;
-    m_ctx->stat_polys += PC;
+    m_ctx->stat_verts += countV * instanceCount;
+    m_ctx->stat_polys += PC * instanceCount;
 }
 
 IC void CBackend::Render(D3DPRIMITIVETYPE _T, u32 startV, u32 PC)
@@ -1278,6 +1347,27 @@ inline R_constant* CBackend::get_c(shared_str& n)
     R_constant_table* ct = m_ctx->ctable;
     if (ct) return ct->get(n);
     else return nullptr;
+}
+
+IC void CBackend::get_ConstantDirect(shared_str& n, u32 DataSize, void** pVData, void** pGData, void** pPData)
+{
+    R_constant* C = get_c(n);
+
+    if (C)
+        constants.access_direct(C, DataSize, pVData, pGData, pPData);
+    else
+    {
+        if (pVData) *pVData = 0;
+        if (pGData) *pGData = 0;
+        if (pPData) *pPData = 0;
+    }
+}
+
+// Binds a storage buffer range for the next draw's VS StructuredBuffer (binding VK_VS_STORAGE_BINDING).
+IC void vk_SetVSStorageBuffer(VkBuffer buffer, u32 offset)
+{
+    RCache.m_ctx->vsStorageBuffer = buffer;
+    RCache.m_ctx->vsStorageOffset = offset;
 }
 
 #endif

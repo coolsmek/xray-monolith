@@ -83,7 +83,7 @@ CDetailManager::CDetailManager()
 	dtFS = 0;
 	dtSlots = 0;
 	hw_BatchSize = 0;
-#if !defined(USE_DX11)
+#if !defined(USE_DX11) && !defined(USE_VK)
 	hw_Geom = 0;
 	hw_VB = 0;
 	hw_IB = 0;

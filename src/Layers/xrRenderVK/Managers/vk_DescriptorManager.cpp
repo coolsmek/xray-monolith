@@ -22,6 +22,9 @@ vk_DescriptorManager::vk_DescriptorManager()
         m_dynamicUniformBuffer[i]  = VK_NULL_HANDLE;
         m_dynamicUniformAlloc[i]   = VK_NULL_HANDLE;  // FIX 2.1: VmaAllocation
         m_dynamicUniformMapped[i]  = nullptr;
+        m_instanceBuffer[i]        = VK_NULL_HANDLE;
+        m_instanceAlloc[i]         = VK_NULL_HANDLE;
+        m_instanceMapped[i]        = nullptr;
     }
 }
 
@@ -36,6 +39,7 @@ void vk_DescriptorManager::Initialize(VkDevice device, VkPhysicalDevice physDevi
     CreateDescriptorPools();
     CreatePersistentPools();
     CreateDynamicUniformBuffers(physDevice);
+    CreateInstanceBuffers(physDevice);
 }
 
 void vk_DescriptorManager::Destroy()
@@ -60,6 +64,14 @@ void vk_DescriptorManager::Destroy()
             m_dynamicUniformBuffer[i] = VK_NULL_HANDLE;
             m_dynamicUniformAlloc[i]  = VK_NULL_HANDLE;
             m_dynamicUniformMapped[i] = nullptr;
+        }
+
+        if (m_instanceBuffer[i] != VK_NULL_HANDLE)
+        {
+            MemoryManager.DestroyBuffer(m_instanceBuffer[i], m_instanceAlloc[i]);
+            m_instanceBuffer[i] = VK_NULL_HANDLE;
+            m_instanceAlloc[i]  = VK_NULL_HANDLE;
+            m_instanceMapped[i] = nullptr;
         }
     }
 
@@ -88,6 +100,7 @@ void vk_DescriptorManager::CreateDescriptorPools()
                 { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, maxSets },
                 { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,          maxSets },
                 { VK_DESCRIPTOR_TYPE_SAMPLER,                maxSets },
+                { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, maxSets },
             };
             VkDescriptorPoolCreateInfo poolInfo{};
             poolInfo.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -219,6 +232,69 @@ void vk_DescriptorManager::BeginFrame(uint32_t frameIndex)
 
     for (uint32_t i = 0; i < kMaxConcurrentContexts; ++i)
         m_sliceOffset[i] = 0;   // reclaim each context's slice; base/capacity unchanged
+
+    m_instanceOffset = 0;
+}
+
+void vk_DescriptorManager::CreateInstanceBuffers(VkPhysicalDevice physDevice)
+{
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(physDevice, &props);
+    m_instanceAlignment = std::max((size_t)props.limits.minStorageBufferOffsetAlignment, (size_t)16);
+
+    // Tail padding keeps (dynamic offset + fixed descriptor range) inside the buffer.
+    VkBufferCreateInfo bufferInfo{};
+    bufferInfo.sType       = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bufferInfo.size        = kInstanceRingBytes + VK_INSTANCE_RING_DRAW_RANGE;
+    bufferInfo.usage       = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+
+    VmaAllocationCreateInfo allocCI{};
+    allocCI.usage = VMA_MEMORY_USAGE_AUTO;
+    allocCI.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT
+                  | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+
+    for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i)
+    {
+        VmaAllocationInfo allocInfo{};
+        VkResult res = MemoryManager.CreateBuffer(&bufferInfo, &allocCI,
+            &m_instanceBuffer[i], &m_instanceAlloc[i], &allocInfo);
+
+        if (res == VK_SUCCESS)
+        {
+            m_instanceMapped[i] = allocInfo.pMappedData;
+            string64 name;
+            xr_sprintf(name, "Instance Storage Ring [frame %u]", i);
+            vk_SetDebugName(m_device, VK_OBJECT_TYPE_BUFFER, (uint64_t)m_instanceBuffer[i], name);
+        }
+        else
+            Msg("! vk_DescriptorManager: Failed to create instance storage buffer[%u] (%d)", i, (int)res);
+    }
+}
+
+void* vk_DescriptorManager::AllocateInstanceData(size_t size, uint32_t& outOffset)
+{
+    R_ASSERT2(size <= VK_INSTANCE_RING_DRAW_RANGE, "instance allocation exceeds the storage descriptor range");
+
+    void* base = m_instanceMapped[m_currentFrameIndex];
+    if (!base)
+        return nullptr;
+
+    const size_t alignedOffset = (m_instanceOffset + m_instanceAlignment - 1) & ~(m_instanceAlignment - 1);
+    if (alignedOffset + size > kInstanceRingBytes)
+    {
+        static bool s_warned = false;
+        if (!s_warned)
+        {
+            Msg("! vk_DescriptorManager: instance storage ring exhausted this frame (%u MB)", (u32)(kInstanceRingBytes >> 20));
+            s_warned = true;
+        }
+        return nullptr;
+    }
+
+    outOffset = (uint32_t)alignedOffset;
+    m_instanceOffset = alignedOffset + size;
+    return static_cast<uint8_t*>(base) + alignedOffset;
 }
 
 VkDescriptorSet vk_DescriptorManager::AllocateDescriptorSet(VkDescriptorSetLayout layout)
@@ -290,6 +366,7 @@ void vk_DescriptorManager::CreatePersistentPools()
         { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kPersistentMaxSetsPerContext },
         { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,          kPersistentMaxSetsPerContext },
         { VK_DESCRIPTOR_TYPE_SAMPLER,                kPersistentMaxSetsPerContext },
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, kPersistentMaxSetsPerContext },
     };
     VkDescriptorPoolCreateInfo poolInfo{};
     poolInfo.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;

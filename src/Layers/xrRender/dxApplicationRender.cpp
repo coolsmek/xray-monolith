@@ -86,7 +86,23 @@ void dxApplicationRender::load_draw_internal(CApplication& owner)
 	FLOAT ColorRGBA[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 	HW.pContext->ClearRenderTargetView(RCache.get_RT(), ColorRGBA);
 #elif defined(USE_VK)
-	// Handled by Vulkan render pass load ops (VK_ATTACHMENT_LOAD_OP_CLEAR).
+	// Match DX11's ClearRenderTargetView({0,0,0,0}): clear the swapchain to black so neither
+	// the VK debug clear color nor the 360° precache warmup frame peeks through the 1px
+	// uncovered right-edge strip produced by offs=-0.5f before k-scaling below.
+	if (VkCommandBuffer cmd = RCache.GetActiveCommandBuffer())
+	{
+		vk_EnsureRenderPassActive(cmd);
+		VkClearAttachment clearAtt{};
+		clearAtt.aspectMask       = VK_IMAGE_ASPECT_COLOR_BIT;
+		clearAtt.colorAttachment  = 0;
+		clearAtt.clearValue.color = {{ 0.0f, 0.0f, 0.0f, 1.0f }};
+		VkClearRect clearRect{};
+		clearRect.rect.offset     = { 0, 0 };
+		clearRect.rect.extent     = HW.m_vkSCExtent;
+		clearRect.baseArrayLayer  = 0;
+		clearRect.layerCount      = 1;
+		vkCmdClearAttachments(cmd, 1, &clearAtt, 1, &clearRect);
+	}
 #else	//	USE_DX10
 	CHK_DX(HW.pDevice->Clear(0,0,D3DCLEAR_TARGET,D3DCOLOR_ARGB(0,0,0,0),1,0));
 #endif	//	USE_DX10

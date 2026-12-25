@@ -19,6 +19,13 @@ extern std::atomic<uint64_t> g_vkDescriptorEpoch;
 // Maintain a ring buffer of pools matched to the frames in flight
 constexpr uint32_t VK_MAX_FRAMES_IN_FLIGHT = CHW::MAX_FRAMES_IN_FLIGHT;
 
+// VS StructuredBuffer binding. Shaders declare it with [[vk::binding(96)]]; it sits above every
+// UBO/texture/sampler binding so dynamic offsets stay in binding order (UBOs first, then storage).
+constexpr uint32_t VK_VS_STORAGE_BINDING = 96;
+// Fixed descriptor range of a dynamic storage binding = max bytes a single draw may read
+// (8192 detail instances x 48 bytes, matching the DX11 largest instance buffer).
+constexpr uint32_t VK_INSTANCE_RING_DRAW_RANGE = 8192 * 48;
+
 class vk_DescriptorManager
 {
     static constexpr uint32_t kMaxConcurrentContexts = 16;
@@ -48,6 +55,14 @@ class vk_DescriptorManager
 
     size_t m_dynamicAlignment;
     size_t m_maxBufferSize;
+
+    // Per-frame host-visible storage ring for instanced draws (detail grass). Main-thread only.
+    static constexpr size_t kInstanceRingBytes = 16ull * 1024 * 1024;
+    VkBuffer      m_instanceBuffer[VK_MAX_FRAMES_IN_FLIGHT];
+    VmaAllocation m_instanceAlloc[VK_MAX_FRAMES_IN_FLIGHT];
+    void*         m_instanceMapped[VK_MAX_FRAMES_IN_FLIGHT];
+    size_t        m_instanceAlignment = 256;
+    size_t        m_instanceOffset    = 0;
 
     // FIX 5.x: one exclusive ring-slice per g_vkWorkerId value, so AllocateDynamicUniform
     // never needs m_mutex. Must be >= dx10ConstantBuffer::VK_CB_MAX_WORKERS (16) so every
@@ -99,6 +114,11 @@ public:
     // Returns the current dynamic uniform buffer
     VkBuffer GetCurrentDynamicBuffer() const { return m_dynamicUniformBuffer[m_currentFrameIndex]; }
 
+    // Allocates `size` bytes (<= VK_INSTANCE_RING_DRAW_RANGE) from this frame's instance storage ring.
+    // Returns a mapped write pointer and the dynamic offset, or nullptr when the ring is exhausted.
+    void* AllocateInstanceData(size_t size, uint32_t& outOffset);
+    VkBuffer GetCurrentInstanceBuffer() const { return m_instanceBuffer[m_currentFrameIndex]; }
+
     // Diagnostics: bytes consumed this frame / total capacity of a context's uniform slice.
     size_t GetSliceUsed(uint32_t slot) const     { return slot < kMaxConcurrentContexts ? m_sliceOffset[slot]   : 0; }
     size_t GetSliceCapacity(uint32_t slot) const { return slot < kMaxConcurrentContexts ? m_sliceCapacity[slot] : 0; }
@@ -121,6 +141,7 @@ private:
     void EnsureContextLayout();   // one-time: detect config, compute slice base/capacity
     void CreateDescriptorPools();
     void CreateDynamicUniformBuffers(VkPhysicalDevice physDevice);
+    void CreateInstanceBuffers(VkPhysicalDevice physDevice);
 };
 
 extern vk_DescriptorManager DescriptorManager;

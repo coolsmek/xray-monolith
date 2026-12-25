@@ -561,8 +561,10 @@ public:
 	ICF void Render(D3DPRIMITIVETYPE T, u32 baseV, u32 startV, u32 countV, u32 startI, u32 PC);
 	ICF void Render(D3DPRIMITIVETYPE T, u32 startV, u32 PC);
 
-#ifdef USE_DX11
+#if defined(USE_DX11) || defined(USE_VK)
     ICF void RenderInstancedIndexed(D3DPRIMITIVETYPE T, u32 baseV, u32 startV, u32 countV, u32 startI, u32 PC, u32 instanceCount, u32 startInstanceLocation);
+#endif
+#ifdef USE_DX11
 	ICF void ComputeIndirect(ID3D11Buffer* args, UINT offset);
 #endif
 #if defined(USE_DX11) || defined(USE_VK)
@@ -620,7 +622,7 @@ private:
 	void DestroyDebugDraw();
 
 	// DX9 doesn't need this
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	ref_geom vs_L;
 	ref_geom vs_TL;
 #endif

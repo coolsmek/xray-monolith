@@ -78,6 +78,9 @@ std::vector<vk_ShaderReflectionBinding> vk_ShaderReflection::ReflectSPIRV(const 
             // for Set 0 to allow efficient descriptor caching.
             if (out_b.set == 0 && out_b.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
                 out_b.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+            // Read-only StructuredBuffers are fed from the per-frame instance ring via dynamic offsets.
+            if (out_b.set == 0 && out_b.type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
+                out_b.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC;
 
             uint32_t uiBufferIndex = b->binding;
             bool isVS = false;

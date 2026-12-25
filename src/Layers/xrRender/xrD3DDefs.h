@@ -193,6 +193,10 @@ struct ID3DState {
     unsigned int blend_dst_alpha = 1; // D3DBLEND_ZERO
     unsigned int blend_op_alpha  = 1; // D3DBLENDOP_ADD
 
+    // Bitmask of PS sampler slots (0..15) whose address mode was overridden to CLAMP
+    // (via i_dx10Address, Lua :clamp(), or StageSET_Address(D3DTADDRESS_CLAMP)).
+    unsigned int sampler_clamp_mask = 0;
+
     void Apply() {}
     unsigned long Release();
     static ID3DState* Create(const SimulatorStates& state_code);

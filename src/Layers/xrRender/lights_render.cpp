@@ -197,7 +197,7 @@ void CRender::render_lights(light_Package& LP)
 					{
 						L_spot_s.push_back(L);
 						L->X.S.transluent = FALSE;
-						const bool bGrass = (Details && Details->dtFS && check_grass_shadow(L, ViewBase) && L->flags.bShadow && !decorative_light);
+						const bool bGrass = (Details && Details->dtSlots && check_grass_shadow(L, ViewBase) && L->flags.bShadow && !decorative_light);
 						s_vkBatch.push_back({ L, bForward_Shadows, bGrass });
 						if (bDeffered_Shadows)
 							s_vkMtLights.push_back(L);

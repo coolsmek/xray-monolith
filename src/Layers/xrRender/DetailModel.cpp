@@ -3,7 +3,7 @@
 #include "detailmodel.h"
 #include "DetailManager.h"
 
-#if defined(USE_DX11)
+#if defined(USE_DX11) || defined(USE_VK)
 #include "../xrRenderDX10/dx10BufferUtils.h"
 #endif
 
@@ -39,7 +39,7 @@ void CDetail::Unload()
 	shader.destroy();
 
 	//LVutner: Release (per-object) IB/VB
-#if defined(USE_DX11)
+#if defined(USE_DX11) || defined(USE_VK)
 	_RELEASE(hw_VB);
 	_RELEASE(hw_IB);
 	hw_Geom.destroy();
@@ -147,7 +147,7 @@ void CDetail::Load(IReader* S)
 #endif
 
 	// Upload the optimized vertices and indices.
-#if defined(USE_DX11)
+#if defined(USE_DX11) || defined(USE_VK)
 	{
 		xr_vector<vertHW> pV;
 		for (u32 v = 0; v < number_vertices; v++)

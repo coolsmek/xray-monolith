@@ -138,9 +138,19 @@ public:
     VkColorSpaceKHR         m_vkSCColorSpace        = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
     VkExtent2D              m_vkSCExtent            {};
     VkPresentModeKHR        m_vkPresentMode         = VK_PRESENT_MODE_FIFO_KHR;
+    bool                    m_vkHasGetSurfaceCaps2  = false;
+    bool                    m_vkHasFullScreenExclusive = false;
     xr_vector<VkImage>      m_vkSCImages;           // owned by swapchain — do NOT free
     xr_vector<VkImageView>  m_vkSCImageViews;
     uint32_t                m_vkSCImageCount        = 0;
+
+    // ── Last-frame capture image (for screenshots & save thumbnails) ──────────
+    VkImage                 m_vkLastFrameImage      = VK_NULL_HANDLE;
+    VkDeviceMemory          m_vkLastFrameMemory     = VK_NULL_HANDLE;
+    VkExtent2D              m_vkLastFrameExtent     {};
+    VkFormat                m_vkLastFrameFormat     = VK_FORMAT_UNDEFINED;
+    VkImageLayout           m_vkLastFrameLayout     = VK_IMAGE_LAYOUT_UNDEFINED;
+    bool                    m_vkHasLastFrame        = false;
     uint32_t                m_vkCurrentFrame        = 0;  // index into per-frame resources
     uint32_t                m_vkCurrentImageIndex   = 0;  // index of the acquired swapchain image
 
@@ -296,6 +306,9 @@ public:
 	void			vk_CreateSwapchain();
 	void			vk_DestroySwapchain();
 	void			vk_RecreateSwapchain();
+	void			vk_CreateLastFrameImage();
+	void			vk_DestroyLastFrameImage();
+	bool			vk_ReadbackLastFrame(xr_vector<u32>& outBGRA, u32& outW, u32& outH);
 
 	// Per-frame helpers
 	void			vk_CreateFramebuffers();

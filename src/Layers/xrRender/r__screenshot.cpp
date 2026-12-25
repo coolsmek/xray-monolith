@@ -9,10 +9,14 @@
 #include "d3dx10tex.h"
 #endif	//	USE_DX10
 
-#ifdef USE_DX11
+#if defined(USE_DX11) || defined(USE_VK)
 #include <wincodec.h>
 #pragma comment(lib, "windowscodecs.lib")
-#endif	//	USE_DX11
+#endif	//	USE_DX11 || USE_VK
+
+#ifdef USE_VK
+#include "../xrRenderVK/Resources/vk_BC1Encoder.h"
+#endif
 
 #define	GAMESAVE_SIZE	128
 
@@ -441,6 +445,199 @@ void CRender::ScreenshotImpl(ScreenshotMode mode, LPCSTR name, CMemoryWriter* me
 	_RELEASE(pSrcTexture);
 }
 
+#elif defined(USE_VK)
+
+static bool vk_SaveWIC(const u32* bgra, u32 w, u32 h, const GUID& containerFormat, IWriter* fs)
+{
+	if (!bgra || !w || !h || !fs)
+		return false;
+
+	HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+	const bool didComInit = (hrCom == S_OK || hrCom == S_FALSE);
+
+	IStream* pStream = nullptr;
+	IWICImagingFactory* pFactory = nullptr;
+	IWICBitmapEncoder* pEncoder = nullptr;
+	IWICBitmapFrameEncode* pFrame = nullptr;
+	// Both WIC JPEG and PNG natively accept 24bpp BGR (JPEG rejects 32bpp BGRA
+	// and silently negotiates pixFmt down to 24bpp BGR on SetPixelFormat).
+	WICPixelFormatGUID pixFmt = GUID_WICPixelFormat24bppBGR;
+	bool ok = false;
+
+	const u32 stride = w * 3;
+	xr_vector<u8> bgr((size_t)stride * (size_t)h);
+	{
+		u8* dst = bgr.data();
+		const size_t count = (size_t)w * (size_t)h;
+		for (size_t i = 0; i < count; ++i)
+		{
+			const u32 p = bgra[i];
+			dst[0] = (u8)(p & 0xFFu);         // B
+			dst[1] = (u8)((p >> 8)  & 0xFFu); // G
+			dst[2] = (u8)((p >> 16) & 0xFFu); // R
+			dst += 3;
+		}
+	}
+
+	HRESULT hr = CreateStreamOnHGlobal(nullptr, TRUE, &pStream);
+	if (SUCCEEDED(hr)) hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pFactory));
+	if (SUCCEEDED(hr)) hr = pFactory->CreateEncoder(containerFormat, nullptr, &pEncoder);
+	if (SUCCEEDED(hr)) hr = pEncoder->Initialize(pStream, WICBitmapEncoderNoCache);
+	if (SUCCEEDED(hr)) hr = pEncoder->CreateNewFrame(&pFrame, nullptr);
+	if (SUCCEEDED(hr)) hr = pFrame->Initialize(nullptr);
+	if (SUCCEEDED(hr)) hr = pFrame->SetSize(w, h);
+	if (SUCCEEDED(hr)) hr = pFrame->SetPixelFormat(&pixFmt);
+	if (SUCCEEDED(hr)) hr = pFrame->WritePixels(h, stride, stride * h, bgr.data());
+	if (SUCCEEDED(hr)) hr = pFrame->Commit();
+	if (SUCCEEDED(hr)) hr = pEncoder->Commit();
+
+	if (SUCCEEDED(hr))
+	{
+		STATSTG st{};
+		HGLOBAL hMem = nullptr;
+		if (SUCCEEDED(pStream->Stat(&st, STATFLAG_NONAME)) && SUCCEEDED(GetHGlobalFromStream(pStream, &hMem)) && hMem)
+		{
+			const u32 byteSize = (u32)st.cbSize.QuadPart;
+			if (void* ptr = GlobalLock(hMem))
+			{
+				fs->w(ptr, byteSize);
+				GlobalUnlock(hMem);
+				ok = true;
+			}
+		}
+	}
+
+	if (!ok)
+		Msg("! VK screenshot: WIC encode failed (hr=0x%08x)", (u32)hr);
+
+	_RELEASE(pFrame);
+	_RELEASE(pEncoder);
+	_RELEASE(pFactory);
+	_RELEASE(pStream);
+
+	if (didComInit)
+		CoUninitialize();
+
+	return ok;
+}
+
+void CRender::ScreenshotImpl(ScreenshotMode mode, LPCSTR name, CMemoryWriter* memory_writer)
+{
+	if (!Device.b_is_Ready) return;
+
+	xr_vector<u32> bgra;
+	u32 srcW = 0, srcH = 0;
+	if (!HW.vk_ReadbackLastFrame(bgra, srcW, srcH))
+	{
+		Msg("! VK ScreenshotImpl: failed to read back last frame");
+		return;
+	}
+
+	switch (mode)
+	{
+	case IRender_interface::SM_FOR_GAMESAVE:
+		{
+			xr_vector<u32> resized(GAMESAVE_SIZE * GAMESAVE_SIZE);
+			imf_Process(resized.data(), GAMESAVE_SIZE, GAMESAVE_SIZE, bgra.data(), srcW, srcH, imf_lanczos3);
+
+			IWriter* fs = FS.w_open(name);
+			if (fs)
+			{
+				vk_WriteDDS_BC1(fs, resized.data(), GAMESAVE_SIZE, GAMESAVE_SIZE);
+				FS.w_close(fs);
+			}
+		}
+		break;
+
+	case IRender_interface::SM_FOR_MPSENDING:
+		{
+			xr_vector<u32> resized(SM_FOR_SEND_WIDTH * SM_FOR_SEND_HEIGHT);
+			imf_Process(resized.data(), SM_FOR_SEND_WIDTH, SM_FOR_SEND_HEIGHT, bgra.data(), srcW, srcH, imf_lanczos3);
+
+			if (memory_writer)
+			{
+				vk_WriteDDS_BC1(memory_writer, resized.data(), SM_FOR_SEND_WIDTH, SM_FOR_SEND_HEIGHT);
+			}
+			else if (name)
+			{
+				IWriter* fs = FS.w_open(name);
+				if (fs)
+				{
+					vk_WriteDDS_BC1(fs, resized.data(), SM_FOR_SEND_WIDTH, SM_FOR_SEND_HEIGHT);
+					FS.w_close(fs);
+				}
+			}
+		}
+		break;
+
+	case IRender_interface::SM_NORMAL:
+		{
+			LPCSTR ext = (ps_r_screenshot_token == 0) ? "jpg" : (ps_r_screenshot_token == 1 ? "png" : "tga");
+			string_path buf;
+			if (name && name[0])
+			{
+				if (strext(name))
+					xr_strcpy(buf, sizeof(buf), name);
+				else
+					xr_sprintf(buf, sizeof(buf), "%s.%s", name, ext);
+			}
+			else
+			{
+				string64 t_stemp;
+				xr_sprintf(buf, sizeof(buf), "ss_%s_%s_(%s).%s", Core.UserName, timestamp(t_stemp),
+					(g_pGameLevel) ? g_pGameLevel->name().c_str() : "mainmenu", ext);
+			}
+
+			IWriter* fs = FS.w_open("$screenshots$", buf);
+			R_ASSERT(fs);
+			if (ps_r_screenshot_token == 0)
+			{
+				vk_SaveWIC(bgra.data(), srcW, srcH, GUID_ContainerFormatJpeg, fs);
+			}
+			else if (ps_r_screenshot_token == 1)
+			{
+				vk_SaveWIC(bgra.data(), srcW, srcH, GUID_ContainerFormatPng, fs);
+			}
+			else
+			{
+				TGAdesc p;
+				p.format     = IMG_24B;
+				p.scanlenght = srcW * 4;
+				p.width      = srcW;
+				p.height     = srcH;
+				p.data       = bgra.data();
+				p.maketga(*fs);
+			}
+			FS.w_close(fs);
+		}
+		break;
+
+	case IRender_interface::SM_FOR_LEVELMAP:
+	case IRender_interface::SM_FOR_CUBEMAP:
+		{
+			string_path buf;
+			VERIFY(name);
+			strconcat(sizeof(buf), buf, name, ".tga");
+
+			xr_vector<u32> resized((size_t)srcH * (size_t)srcH);
+			imf_Process(resized.data(), srcH, srcH, bgra.data(), srcW, srcH, imf_lanczos3);
+
+			IWriter* fs = FS.w_open("$screenshots$", buf);
+			R_ASSERT(fs);
+
+			TGAdesc p;
+			p.format     = IMG_24B;
+			p.scanlenght = srcH * 4;
+			p.width      = srcH;
+			p.height     = srcH;
+			p.data       = resized.data();
+			p.maketga(*fs);
+			FS.w_close(fs);
+		}
+		break;
+	}
+}
+
 #else	//	USE_DX10
 
 void CRender::ScreenshotImpl(ScreenshotMode mode, LPCSTR name, CMemoryWriter* memory_writer)
@@ -640,8 +837,6 @@ void CRender::ScreenshotAsyncBegin()
 
 void CRender::ScreenshotAsyncEnd(CMemoryWriter& memory_writer)
 {
-#ifndef USE_VK
-#ifndef USE_VK
 	VERIFY(!m_bMakeAsyncSS);
 
 	//	Don't own. No need to release.
@@ -678,14 +873,11 @@ void CRender::ScreenshotAsyncEnd(CMemoryWriter& memory_writer)
 #ifdef USE_DX11
 	HW.pContext->Unmap(pTex, 0);
 #else
+	pTex->Unmap(0);
 #endif
-#ifndef USE_VK
 }
-#endif
-#endif
-//}
 
-#else	//	USE_DX10
+#elif !defined(USE_VK)	//	DX9 only (USE_VK stub lives in rVK.cpp)
 
 void CRender::ScreenshotAsyncEnd(CMemoryWriter& memory_writer)
 {
@@ -897,6 +1089,50 @@ void CRender::TakeScreenshot(LPCSTR path, Fvector2 dimensions, DxEncoding encodi
 	_RELEASE(pSrcSmallTexture);
 	_RELEASE(pSDRTexture);
 }
+#elif defined(USE_VK)
+void CRender::TakeScreenshot(LPCSTR path, Fvector2 dimensions, DxEncoding encoding)
+{
+	if (!Device.b_is_Ready || !path || !path[0]) return;
+
+	string_path fname;
+	if (0 == strext(path)) strconcat(sizeof(fname), fname, path, ".dds");
+	else xr_strcpy(fname, sizeof(fname), path);
+	FS.update_path(fname, "$game_textures$", fname);
+
+	xr_vector<u32> bgra;
+	u32 srcW = 0, srcH = 0;
+	if (!HW.vk_ReadbackLastFrame(bgra, srcW, srcH))
+	{
+		Msg("! VK TakeScreenshot: failed to read back last frame");
+		return;
+	}
+
+	int width  = (int)dimensions.x;
+	int height = (int)dimensions.y;
+	if (width  <= 0) width  = (int)srcW;
+	if (height <= 0) height = (int)srcH;
+	clamp(width,  1, (int)srcW);
+	clamp(height, 1, (int)srcH);
+
+	const u32* pixels = bgra.data();
+	xr_vector<u32> resized;
+	if ((u32)width != srcW || (u32)height != srcH)
+	{
+		resized.resize((size_t)width * (size_t)height);
+		imf_Process(resized.data(), (u32)width, (u32)height, bgra.data(), srcW, srcH, imf_lanczos3);
+		pixels = resized.data();
+	}
+
+	IWriter* fs = FS.w_open(fname);
+	if (fs)
+	{
+		if (encoding == IRender_interface::eDXE_A8R8G8B8)
+			vk_WriteDDS_BGRA8(fs, pixels, (u32)width, (u32)height);
+		else
+			vk_WriteDDS_BC1(fs, pixels, (u32)width, (u32)height);
+		FS.w_close(fs);
+	}
+}
 #else //DX
 // Antglobes: Export Screenshot Func + variable resolution & encoding
 void CRender::TakeScreenshot(LPCSTR path, Fvector2 dimensions, DxEncoding encoding)
@@ -999,4 +1235,3 @@ _end_:
 #endif
 }
 #endif
-#endif  // USE_DX10 (ScreenshotAsyncEnd)
